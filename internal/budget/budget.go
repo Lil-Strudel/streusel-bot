@@ -45,6 +45,11 @@ var (
 	ErrBusy        = errors.New("still working on your last message")
 )
 
+// LimitError is a request bigger than the tier allows at once.
+type LimitError struct{ Msg string }
+
+func (e *LimitError) Error() string { return e.Msg }
+
 // ExhaustedError is a spent daily allowance.
 type ExhaustedError struct{ What string }
 
@@ -154,7 +159,7 @@ func (b *Budget) Charge(ctx context.Context, c authz.Caller, u store.Usage) erro
 func (b *Budget) ReserveBookJobs(ctx context.Context, c authz.Caller, n int) error {
 	l := b.cfg.Tiers[c.Tier]
 	if l.BooksPerSeries > 0 && n > l.BooksPerSeries {
-		return fmt.Errorf("that is %d books; you can get up to %d at once", n, l.BooksPerSeries)
+		return &LimitError{fmt.Sprintf("That is %d books; you can get up to %d at once.", n, l.BooksPerSeries)}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
