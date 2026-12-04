@@ -425,3 +425,36 @@ models count as $0 and are limited by tokens only.
 
 Nothing is committed yet. Implementation happens on a branch in the new repo and on a feature
 branch in homelab, with Conventional Commits and no attribution. I'll ask before pushing or opening PRs.
+
+---
+
+## Implementation status (v1 build)
+
+Built on `feat/v1` in this repo and `feat/streusel` in homelab. Everything in Phase 1 exists
+and is covered by tests, including the differential tests against the runbook's jq and
+`scripts/epub-metadata.py`, a store suite that runs against both the in-memory store and
+Postgres, and the eval harness with 17 cases.
+
+**Where the build differs from the plan:**
+
+- Thread columns live on `requests` instead of a separate `request_threads` table, and queries
+  are hand-written pgx rather than sqlc.
+- For single-key apps (Sonarr, Radarr, SABnzbd, Shelfmark) the deployment references
+  `media-api-keys` rather than a copy, so rotating a key is one edit. Seerr uses a dedicated
+  local user; Kavita and Jellyfin get dedicated keys; qBittorrent uses a login in the
+  `streusel` secret.
+- `/admin` has only `link` so far; the "Ask admin" button DMs the admin a note, not an
+  approval card.
+- The `follows` table exists but nothing uses it until Phase 2.
+
+**Still to check against the real apps (Phase 0):** everything is written from the runbook,
+the media docs and the apps' public API shapes, but none of it has run against this cluster:
+
+- Seerr v3: `userId` on `POST /api/v1/request` from a non-admin local user with Manage
+  Requests, and the `discordId` path in `/api/v1/user/{id}/settings/notifications`.
+- Shelfmark v1.7.2: the field names of `/api/status`, `/api/metadata/search` and
+  `/api/releases` beyond what the runbook shows, and whether it can have a second key.
+- Sonarr/Radarr `queue/details`, `history/series|movie` and `command` payloads; capture
+  fixtures from the cluster to replace the hand-written ones in the tests.
+- qBittorrent: whether a second WebUI login is possible (it is not built in).
+- Discord: Components V2 rendering of the cards on a real server.

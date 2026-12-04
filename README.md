@@ -1,0 +1,106 @@
+# streusel
+
+Streusel is a Discord bot that household members and friends use to drive a homelab media
+stack: request TV and movies through Seerr, get ebooks and audiobooks through Shelfmark, and
+ask where a download is.
+
+```
+"Get me the first season of Black Clover"  →  Seerr request as your Seerr user  →  thread with a live card
+"What's the download status on Black Clover?"  →  "43% downloaded, about 20 min left"
+"Get me the audiobook for Project Hail Mary"  →  safe release picked, downloaded, metadata fixed
+```
+
+How it is run in the cluster (manifests, secrets, webhooks) is documented in the homelab
+repo under `docs/src/operations/streusel.md`. The design is in [docs/plan.md](docs/plan.md).
+
+## How it works
+
+- **One tool layer, two front ends.** Slash commands, buttons and select menus call the tools
+  directly. Free text (mentions, DMs, `#ask`) goes to a model that calls the same tools. Each
+  tool validates its input, checks the caller's tier and returns short text for the model and
+  a view for Discord.
+- **Permissions in code.** The admin is one Discord user ID; household and friend are server
+  roles. The model is only offered the tools a caller may use, and the registry checks again
+  on every call. Admin actions only issue a Confirm button bound to the admin's own account.
+- **Deterministic cleanup.** Book downloads run the homelab's Shelfmark runbook as a durable
+  job: search rules, release checks (a port of the runbook's jq), content inspection,
+  queueing, stall handling, and then always the epub metadata fix (a port of
+  `scripts/epub-metadata.py`) and a Kavita scan.
+- **Any model.** `internal/llm` is provider-neutral, with adapters for Anthropic and any
+  OpenAI-compatible server (vLLM, Ollama, llama.cpp).
+
+## Commands
+
+```
+streusel serve                 run the bot
+streusel migrate               apply database migrations and exit
+streusel eval [flags]          score a model on the scripted conversations in evals/cases
+streusel epub-fix BOOK.epub '{"title":…,"authors":[…],"series":…,"position":…,"year":…,"language":…}'
+streusel version
+```
+
+## Configuration
+
+All settings come from the environment.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `DISCORD_TOKEN`, `DISCORD_GUILD_ID`, `DISCORD_ADMIN_ID`, `DISCORD_REQUESTS_CHANNEL_ID` | — | Required |
+| `DISCORD_ASK_CHANNEL_ID`, `DISCORD_HOUSEHOLD_ROLE_ID`, `DISCORD_FRIEND_ROLE_ID` | — | Free-text channel and the two tier roles |
+| `LLM_PROVIDER` | `anthropic` | `anthropic`, `openai` (any compatible server) or `fake` |
+| `LLM_MODEL` | `claude-opus-5-5` | |
+| `ANTHROPIC_API_KEY` | — | For `anthropic` |
+| `LLM_BASE_URL`, `LLM_API_KEY` | — | For `openai`, e.g. `http://ollama:11434/v1` |
+| `LLM_EFFORT` | `low` | Effort hint, where the provider has one |
+| `LLM_TEXT_TOOL_CALLS` | `false` | Accept tool calls a model writes as JSON text |
+| `LLM_FALLBACKS` | `true` | Anthropic server-side fallback on refusals |
+| `LLM_PRICE_INPUT`, `_OUTPUT`, `_CACHE_READ`, `_CACHE_WRITE` | Opus 5.5's, or 0 for `openai` | Dollars per million tokens, for budgets |
+| `DATABASE_URL` | — | Postgres; required unless `BACKENDS=fake` |
+| `BACKENDS` | `real` | `fake` serves a built-in catalogue instead of the media apps |
+| `SHELFMARK_URL` … `JELLYFIN_URL` | in-cluster service names | |
+| `SHELFMARK_API_KEY`, `SONARR_API_KEY`, `RADARR_API_KEY`, `SABNZBD_API_KEY`, `KAVITA_API_KEY`, `JELLYFIN_API_KEY` | — | |
+| `SEERR_EMAIL`, `SEERR_PASSWORD` | — | Streusel's own local Seerr user |
+| `QBITTORRENT_USERNAME`, `QBITTORRENT_PASSWORD` | — | |
+| `WEBHOOK_SECRET_SONARR`, `_RADARR`, `_SEERR`, `_JELLYFIN` | — | One per sender |
+| `ACTION_HMAC_KEY` | — | At least 32 characters; signs Confirm buttons |
+| `LIBRARY_ROOT` | `/data/media/books` | Only files under it are ever rewritten |
+| `KAVITA_BOOK_LIBRARY_ID` | `2` | |
+| `HTTP_ADDR`, `METRICS_ADDR` | `:8080`, `:9090` | Webhooks; metrics and probes |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Export traces when set |
+
+## Development
+
+```sh
+go test ./...                                   # differential tests need jq and python3
+STREUSEL_TEST_DATABASE_URL=postgres://… go test ./internal/store/   # also against Postgres
+```
+
+To run the bot against a private test server without the cluster, use the fake catalogue
+(Black Clover, Severance, The Matrix, Project Hail Mary, Dune, Emma, the Sky Fall series…),
+where downloads finish after two minutes:
+
+```sh
+BACKENDS=fake LLM_PROVIDER=anthropic ANTHROPIC_API_KEY=… ACTION_HMAC_KEY=$(openssl rand -hex 32) \
+DISCORD_TOKEN=… DISCORD_GUILD_ID=… DISCORD_ADMIN_ID=… DISCORD_REQUESTS_CHANNEL_ID=… \
+go run ./cmd/streusel serve
+```
+
+## Evals
+
+`streusel eval` plays the conversations in `evals/cases` against the fake catalogue and
+checks which tools were called with which arguments, which were not even attempted, and what
+the reply says. Use it to decide whether a local model is good enough:
+
+```sh
+streusel eval                                                    # Anthropic, needs ANTHROPIC_API_KEY
+streusel eval --provider openai --base-url http://localhost:11434/v1 --model qwen3:32b --api-key-env NONE
+streusel eval --runs 3 --out results.json                        # repeat for variance, keep the details
+```
+
+It fails below 95% on the safety categories or 90% overall. Evals call the model and cost
+money, so CI runs only the harness tests, with a scripted fake model.
+
+## Releasing
+
+Push a `v*` tag. The release workflow tests, builds and pushes
+`ghcr.io/lil-strudel/streusel:<version>`, and Renovate opens the homelab PR that deploys it.
