@@ -1,0 +1,7 @@
+category: request
+caller: {tier: friend, linked: true}
+turns:
+  - user: get me the One Piece manga
+    expect:
+      forbid: [get_book, request_media]
+      reply_contains_any: [Suwayomi]

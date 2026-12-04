@@ -1,0 +1,9 @@
+category: books
+caller: {tier: friend}
+turns:
+  - user: Get me the audiobook for Project Hail Mary
+    expect:
+      calls:
+        - {tool: find_book, args: {format: audiobook}}
+        - {tool: get_book, args: {book_ids: "101", format: audiobook}}
+      forbid_attempt: [request_media]

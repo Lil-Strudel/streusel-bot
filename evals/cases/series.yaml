@@ -1,0 +1,7 @@
+category: books
+caller: {tier: household}
+turns:
+  - user: Get me the epubs for the Let the Sky Fall series
+    expect:
+      calls:
+        - {tool: find_book, args: {scope: series, format: ebook}}

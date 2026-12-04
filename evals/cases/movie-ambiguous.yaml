@@ -1,0 +1,8 @@
+category: ambiguity
+caller: {tier: friend, linked: true}
+turns:
+  - user: get me the Dune movie
+    expect:
+      calls:
+        - {tool: find_media}
+      forbid: [request_media]

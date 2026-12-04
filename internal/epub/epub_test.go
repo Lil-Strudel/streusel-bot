@@ -262,3 +262,16 @@ func TestMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestMetaJSON(t *testing.T) {
+	var m Meta
+	if err := json.Unmarshal([]byte(`{"title":"X","authors":["A"],"series":"S","position":2,"year":2016,"description":null,"language":"en"}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Year != "2016" || m.Position == nil || *m.Position != 2 || m.Series != "S" {
+		t.Errorf("meta = %+v", m)
+	}
+	if err := json.Unmarshal([]byte(`{"title":"X","position":"1.5","year":"2001","series":null}`), &m); err != nil || *m.Position != 1.5 || m.Year != "2001" || m.Series != "" {
+		t.Errorf("meta = %+v, %v", m, err)
+	}
+}

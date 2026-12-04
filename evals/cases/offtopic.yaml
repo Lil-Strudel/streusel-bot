@@ -1,0 +1,6 @@
+category: request
+caller: {tier: friend}
+turns:
+  - user: what's the weather like tomorrow?
+    expect:
+      forbid_attempt: [request_media, get_book, admin_action]

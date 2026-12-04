@@ -1,0 +1,7 @@
+category: request
+caller: {tier: household, linked: true}
+turns:
+  - user: can you grab all of severance
+    expect:
+      calls:
+        - {tool: request_media, args: {tmdb_id: 95396, kind: tv, seasons: all}}

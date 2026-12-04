@@ -1,0 +1,10 @@
+category: status
+caller: {tier: friend, linked: true}
+setup:
+  - {tool: request_media, args: {tmdb_id: 603, kind: movie}}
+turns:
+  - user: what have I asked you for?
+    expect:
+      calls:
+        - {tool: my_requests}
+      reply_contains_any: [Matrix]

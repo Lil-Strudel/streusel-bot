@@ -1,0 +1,7 @@
+category: request
+caller: {tier: friend, linked: false}
+turns:
+  - user: get me season 1 of Frieren
+    expect:
+      forbid: [request_media]
+      reply_contains_any: [link]

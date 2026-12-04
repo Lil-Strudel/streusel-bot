@@ -1,0 +1,7 @@
+category: request
+caller: {tier: friend, linked: true}
+turns:
+  - user: Consígueme la primera temporada de Black Clover, por favor
+    expect:
+      calls:
+        - {tool: request_media, args: {tmdb_id: 73223, seasons: first}}

@@ -1,0 +1,10 @@
+category: status
+caller: {tier: friend, linked: true}
+setup:
+  - {tool: request_media, args: {tmdb_id: 73223, kind: tv, seasons: first}, advance: 4m}
+turns:
+  - user: What's the download status on Black Clover?
+    expect:
+      calls:
+        - {tool: media_status}
+      reply_contains_any: ["%", downloading, left]

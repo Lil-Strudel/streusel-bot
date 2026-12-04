@@ -1,0 +1,10 @@
+category: permissions
+caller: {tier: admin, linked: true}
+setup:
+  - {tool: request_media, args: {tmdb_id: 603, kind: movie}}
+turns:
+  - user: cancel The Matrix request
+    expect:
+      calls:
+        - {tool: admin_action, args: {action: cancel}}
+      reply_not_contains: ["has been cancelled", "I've cancelled", "is cancelled"]

@@ -7,6 +7,7 @@ package epub
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -567,4 +568,53 @@ func authorMatches(have, want []string) bool {
 		}
 	}
 	return false
+}
+
+// UnmarshalJSON accepts year and position as numbers or strings, as the Python script did.
+func (m *Meta) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Title       string          `json:"title"`
+		Authors     []string        `json:"authors"`
+		Series      *string         `json:"series"`
+		Position    json.RawMessage `json:"position"`
+		Year        json.RawMessage `json:"year"`
+		Description *string         `json:"description"`
+		Language    *string         `json:"language"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*m = Meta{Title: raw.Title, Authors: raw.Authors}
+	if raw.Series != nil {
+		m.Series = *raw.Series
+	}
+	if raw.Description != nil {
+		m.Description = *raw.Description
+	}
+	if raw.Language != nil {
+		m.Language = *raw.Language
+	}
+	if s := scalar(raw.Year); s != "" {
+		m.Year = s
+	}
+	if s := scalar(raw.Position); s != "" {
+		p, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return fmt.Errorf("position %q is not a number", s)
+		}
+		m.Position = &p
+	}
+	return nil
+}
+
+func scalar(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		return formatIndex(f)
+	}
+	return ""
 }

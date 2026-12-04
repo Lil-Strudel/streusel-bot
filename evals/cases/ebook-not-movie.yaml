@@ -1,0 +1,8 @@
+category: books
+caller: {tier: friend, linked: true}
+turns:
+  - user: I need the epub of Project Hail Mary
+    expect:
+      calls:
+        - {tool: get_book, args: {book_ids: "101", format: ebook}}
+      forbid_attempt: [request_media]

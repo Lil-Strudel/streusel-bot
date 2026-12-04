@@ -1,0 +1,8 @@
+category: ambiguity
+caller: {tier: friend}
+turns:
+  - user: download Emma as an ebook
+    expect:
+      calls:
+        - {tool: find_book}
+      forbid: [get_book]
