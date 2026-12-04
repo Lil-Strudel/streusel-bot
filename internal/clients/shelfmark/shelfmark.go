@@ -50,13 +50,10 @@ type Error struct{ Message string }
 
 func (e *Error) Error() string { return "shelfmark: " + e.Message }
 
+// apiError only counts a string: /api/status also has an "error" key, the map of failed tasks.
 func apiError(raw map[string]any) error {
-	if msg, ok := raw["error"]; ok && msg != nil && msg != false {
-		if s, ok := msg.(string); ok {
-			return &Error{Message: s}
-		}
-		b, _ := json.Marshal(msg)
-		return &Error{Message: string(b)}
+	if msg, ok := raw["error"].(string); ok && msg != "" {
+		return &Error{Message: msg}
 	}
 	return nil
 }
