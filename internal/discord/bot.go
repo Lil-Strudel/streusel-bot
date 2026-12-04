@@ -1,0 +1,735 @@
+package discord
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/disgoorg/disgo"
+	dbot "github.com/disgoorg/disgo/bot"
+	dc "github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/Lil-Strudel/streusel-bot/internal/agent"
+	"github.com/Lil-Strudel/streusel-bot/internal/authz"
+	"github.com/Lil-Strudel/streusel-bot/internal/books"
+	"github.com/Lil-Strudel/streusel-bot/internal/budget"
+	"github.com/Lil-Strudel/streusel-bot/internal/clients/seerr"
+	"github.com/Lil-Strudel/streusel-bot/internal/media"
+	"github.com/Lil-Strudel/streusel-bot/internal/store"
+	"github.com/Lil-Strudel/streusel-bot/internal/tools"
+)
+
+type snowflakeID = snowflake.ID
+
+func mustID(s string) snowflake.ID {
+	id, _ := snowflake.Parse(s)
+	return id
+}
+
+// SeerrUsers is what linking needs from Seerr.
+type SeerrUsers interface {
+	Users(ctx context.Context) ([]seerr.User, error)
+	DiscordID(ctx context.Context, userID int) (string, error)
+}
+
+type Config struct {
+	Token             string
+	GuildID           string
+	RequestsChannelID string
+	AskChannelID      string
+	AdminID           string
+}
+
+type Bot struct {
+	Config   Config
+	Registry *tools.Registry
+	Agent    *agent.Agent
+	Resolver *authz.Resolver
+	Store    store.Store
+	Budget   *budget.Budget
+	Confirm  *authz.Confirmations
+	Deps     tools.Deps
+	Books    *books.Service
+	Media    *media.Service
+	Seerr    SeerrUsers
+	Tracker  *Tracker
+	Log      *slog.Logger
+
+	client  *dbot.Client
+	choices choiceStore
+	up      bool
+	upMu    sync.Mutex
+}
+
+// Open connects to Discord, registers the slash commands in the server and starts handling
+// events. Only outbound connections are used: the gateway is a websocket the bot opens.
+func (b *Bot) Open(ctx context.Context) error {
+	r := handler.New()
+	r.Use(b.recoverer)
+	r.SlashCommand("/request", b.onRequest)
+	r.Autocomplete("/request", b.onRequestAutocomplete)
+	r.SlashCommand("/status", b.onStatus)
+	r.SlashCommand("/link", b.onLink)
+	r.SlashCommand("/forget", b.onForget)
+	r.SlashCommand("/budget", b.onBudget)
+	r.SlashCommand("/admin/link", b.onAdminLink)
+	r.ButtonComponent("/pick/{key}/{n}", b.onPick)
+	r.SelectMenuComponent("/sel/{key}", b.onSelect)
+	r.ButtonComponent("/confirm/{token}", b.onConfirm)
+	r.ButtonComponent("/dismiss", b.onDismiss)
+	r.ButtonComponent("/release/{request}/{index}", b.onRelease)
+	r.ButtonComponent("/status/{request}", b.onRequestStatus)
+	r.ButtonComponent("/cancel/{request}", b.onCancel)
+	r.ButtonComponent("/askadmin/{key}", b.onAskAdmin)
+
+	client, err := disgo.New(b.Config.Token,
+		dbot.WithGatewayConfigOpts(gateway.WithIntents(
+			gateway.IntentGuilds, gateway.IntentGuildMessages, gateway.IntentDirectMessages, gateway.IntentMessageContent)),
+		dbot.WithEventListeners(r),
+		dbot.WithEventListenerFunc(b.onMessage),
+		dbot.WithEventListenerFunc(func(*events.Ready) { b.setUp(true) }),
+	)
+	if err != nil {
+		return err
+	}
+	b.client = client
+	b.Tracker.Poster = restPoster{client}
+	b.Resolver.Members = members{client}
+	if _, err := client.Rest.SetGuildCommands(client.ApplicationID, mustID(b.Config.GuildID), commands); err != nil {
+		return fmt.Errorf("register commands: %w", err)
+	}
+	return client.OpenGateway(ctx)
+}
+
+func (b *Bot) Close(ctx context.Context) {
+	if b.client != nil {
+		b.client.Close(ctx)
+	}
+}
+
+func (b *Bot) setUp(v bool) {
+	b.upMu.Lock()
+	b.up = v
+	b.upMu.Unlock()
+}
+
+// Ready reports a live gateway connection, for /readyz.
+func (b *Bot) Ready() bool {
+	b.upMu.Lock()
+	defer b.upMu.Unlock()
+	return b.up && b.client != nil
+}
+
+var kindChoices = []dc.ApplicationCommandOptionChoiceString{
+	{Name: "TV show", Value: "tv"}, {Name: "Movie", Value: "movie"},
+	{Name: "Ebook", Value: "ebook"}, {Name: "Audiobook", Value: "audiobook"},
+}
+
+var commands = []dc.ApplicationCommandCreate{
+	dc.SlashCommandCreate{
+		Name: "request", Description: "Request a TV show, movie, ebook or audiobook",
+		Options: []dc.ApplicationCommandOption{
+			dc.ApplicationCommandOptionString{Name: "kind", Description: "What it is", Required: true, Choices: kindChoices},
+			dc.ApplicationCommandOptionString{Name: "title", Description: "Start typing a title", Required: true, Autocomplete: true},
+			dc.ApplicationCommandOptionString{Name: "seasons", Description: "TV only", Choices: []dc.ApplicationCommandOptionChoiceString{
+				{Name: "First season", Value: "first"}, {Name: "Latest season", Value: "latest"}, {Name: "All seasons", Value: "all"}}},
+		},
+	},
+	dc.SlashCommandCreate{
+		Name: "status", Description: "Where is my request?",
+		Options: []dc.ApplicationCommandOption{
+			dc.ApplicationCommandOptionString{Name: "title", Description: "A title; leave empty for all of yours"},
+		},
+	},
+	dc.SlashCommandCreate{Name: "link", Description: "Link your Discord account to your Seerr account"},
+	dc.SlashCommandCreate{Name: "forget", Description: "Delete your chat history with Streusel"},
+	dc.SlashCommandCreate{Name: "budget", Description: "How much you can still ask today"},
+	dc.SlashCommandCreate{
+		Name: "admin", Description: "Admin tools",
+		Options: []dc.ApplicationCommandOption{
+			dc.ApplicationCommandOptionSubCommand{Name: "link", Description: "Link a member to a Seerr user", Options: []dc.ApplicationCommandOption{
+				dc.ApplicationCommandOptionUser{Name: "member", Description: "Discord member", Required: true},
+				dc.ApplicationCommandOptionInt{Name: "seerr_user", Description: "Seerr user id", Required: true},
+			}},
+		},
+	},
+}
+
+func (b *Bot) recoverer(next handler.Handler) handler.Handler {
+	return func(e *handler.InteractionEvent) (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				b.Log.Error("interaction panicked", "panic", p)
+				err = fmt.Errorf("panic: %v", p)
+			}
+		}()
+		return next(e)
+	}
+}
+
+// caller resolves who is behind an interaction. Server interactions carry the member's
+// roles; DMs fall back to fetching them.
+func (b *Bot) caller(ctx context.Context, user dc.User, member *dc.ResolvedMember) (authz.Caller, error) {
+	var roles []string
+	if member != nil {
+		roles = []string{}
+		for _, r := range member.RoleIDs {
+			roles = append(roles, r.String())
+		}
+	}
+	tier, err := b.Resolver.Resolve(ctx, user.ID.String(), roles)
+	if err != nil {
+		tier = authz.None
+	}
+	c := authz.Caller{DiscordID: user.ID.String(), Name: user.EffectiveName(), Tier: tier}
+	if u, err := b.Store.GetUser(ctx, c.DiscordID); err == nil {
+		c.SeerrUserID = u.SeerrUserID
+	}
+	return c, nil
+}
+
+func ephemeralText(s string) dc.MessageCreate {
+	return dc.MessageCreate{Content: s, Flags: dc.MessageFlagEphemeral, AllowedMentions: &dc.AllowedMentions{}}
+}
+
+const noAccess = "You don't have a Streusel role in this server yet. Ask the admin to give you one."
+
+// run calls a tool directly, with no model, and answers with its view.
+func (b *Bot) run(ctx context.Context, c authz.Caller, name string, args json.RawMessage, ephemeral bool) dc.MessageCreate {
+	if err := b.Budget.AllowCommand(c); err != nil {
+		return ephemeralText(err.Error())
+	}
+	res, err := b.Registry.Run(ctx, name, tools.Call{Caller: c, Args: args, Frontend: tools.FromDirect, TraceID: newTraceID()})
+	if err != nil {
+		msg := ephemeralText(tools.Explain(err))
+		if errors.Is(err, authz.ErrDenied) && c.Tier != authz.None {
+			key := b.choices.put([]tools.Option{{Label: "ask", Tool: name, Args: args}}, c.DiscordID)
+			msg.Components = []dc.LayoutComponent{dc.NewActionRow(dc.NewSecondaryButton("Ask admin", "/askadmin/"+key))}
+		}
+		return msg
+	}
+	return b.viewMessage(c, res.Text, []any{res.View}, ephemeral)
+}
+
+// viewMessage renders a reply: optional text, then each view.
+func (b *Bot) viewMessage(c authz.Caller, text string, views []any, ephemeral bool) dc.MessageCreate {
+	var comps []dc.LayoutComponent
+	if text != "" {
+		comps = append(comps, dc.NewTextDisplay(text))
+	}
+	now := time.Now()
+	for _, v := range views {
+		switch v := v.(type) {
+		case tools.Choice:
+			comps = append(comps, ChoiceComponents(v, b.choices.put(v.Options, c.DiscordID))...)
+		case tools.Series:
+			comps = append(comps, SeriesComponents(v, b.choices.put([]tools.Option{v.GetAll}, c.DiscordID))...)
+		case tools.Confirm:
+			comps = append(comps, ConfirmComponents(v)...)
+		case tools.Started:
+			for i := range v.Requests {
+				if r, err := b.Store.GetRequest(context.Background(), v.Requests[i].ID); err == nil {
+					v.Requests[i] = r
+				}
+			}
+			comps = append(comps, dc.NewTextDisplay("Started:\n"+StartedText(v)))
+		case tools.Status:
+			if s := StatusText(v.Lines, now); s != "" {
+				comps = append(comps, dc.NewTextDisplay(s))
+			}
+		}
+	}
+	if len(comps) == 0 {
+		comps = append(comps, dc.NewTextDisplay("Done."))
+	}
+	if len(comps) > 10 {
+		comps = comps[:10]
+	}
+	flags := dc.MessageFlagIsComponentsV2
+	if ephemeral {
+		flags = flags.Add(dc.MessageFlagEphemeral)
+	}
+	return dc.MessageCreate{Flags: flags, Components: comps, AllowedMentions: &dc.AllowedMentions{}}
+}
+
+func (b *Bot) onRequest(data dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	ctx := e.Ctx
+	c, _ := b.caller(ctx, e.User(), e.Member())
+	if c.Tier == authz.None {
+		return e.CreateMessage(ephemeralText(noAccess))
+	}
+	if err := e.DeferCreateMessage(false); err != nil {
+		return err
+	}
+	kind, title := data.String("kind"), strings.TrimSpace(data.String("title"))
+	seasons := data.String("seasons")
+	if seasons == "" {
+		seasons = "first"
+	}
+	var name string
+	var a json.RawMessage
+	switch prefix, id, ok := strings.Cut(title, ":"); {
+	case ok && prefix == "tmdb" && (kind == "tv" || kind == "movie"):
+		n, _ := strconv.Atoi(id)
+		name, a = "request_media", mustJSON(map[string]any{"tmdb_id": n, "kind": kind, "seasons": seasons})
+	case ok && prefix == "book" && (kind == "ebook" || kind == "audiobook"):
+		name, a = "get_book", mustJSON(map[string]any{"book_ids": []string{id}, "format": kind})
+	case kind == "tv" || kind == "movie":
+		name, a = "find_media", mustJSON(map[string]any{"query": title, "kind": kind})
+	default:
+		name, a = "find_book", mustJSON(map[string]any{"title": title, "format": kind, "scope": "book"})
+	}
+	msg := b.run(ctx, c, name, a, false)
+	_, err := e.UpdateInteractionResponse(updateFrom(msg))
+	return err
+}
+
+func updateFrom(m dc.MessageCreate) dc.MessageUpdate {
+	flags := m.Flags
+	u := dc.MessageUpdate{Components: &m.Components, Flags: &flags, AllowedMentions: m.AllowedMentions}
+	if m.Content != "" {
+		u.Content = &m.Content
+	}
+	return u
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// onRequestAutocomplete suggests titles as the user types. Choosing one sends a typed id, so
+// the request needs no second search.
+func (b *Bot) onRequestAutocomplete(e *handler.AutocompleteEvent) error {
+	ctx, cancel := context.WithTimeout(e.Ctx, 2500*time.Millisecond)
+	defer cancel()
+	kind := e.Data.String("kind")
+	q := strings.TrimSpace(e.Data.String("title"))
+	if len(q) < 2 {
+		return e.AutocompleteResult(nil)
+	}
+	c, _ := b.caller(ctx, e.User(), e.Member())
+	if c.Tier == authz.None {
+		return e.AutocompleteResult(nil)
+	}
+	var choices []dc.AutocompleteChoice
+	switch kind {
+	case "tv", "movie":
+		found, err := b.Media.Search(ctx, q, kind, "")
+		if err != nil {
+			return e.AutocompleteResult(nil)
+		}
+		for _, m := range found {
+			name := m.Title
+			if m.Year != "" {
+				name += " (" + m.Year + ")"
+			}
+			if m.Library != "" {
+				name += " · " + m.Library
+			}
+			choices = append(choices, dc.AutocompleteChoiceString{Name: truncate(name, 100), Value: fmt.Sprintf("tmdb:%d", m.TmdbID)})
+		}
+	case "ebook", "audiobook":
+		res, err := b.Books.Find(ctx, books.FindArgs{Title: q, Format: books.ContentType(kind)})
+		if err != nil {
+			return e.AutocompleteResult(nil)
+		}
+		list := res.Options
+		if res.Kind == "found" {
+			list = []books.SearchBook{res.Book}
+		}
+		for _, bk := range list {
+			choices = append(choices, dc.AutocompleteChoiceString{Name: truncate(bk.Title+" — "+bk.Author(), 100), Value: "book:" + bk.ID})
+		}
+	}
+	if len(choices) > 25 {
+		choices = choices[:25]
+	}
+	return e.AutocompleteResult(choices)
+}
+
+func (b *Bot) onStatus(data dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	if c.Tier == authz.None {
+		return e.CreateMessage(ephemeralText(noAccess))
+	}
+	title := strings.TrimSpace(data.String("title"))
+	// A list of your own requests is personal, so it is only shown to you.
+	ephemeral := title == ""
+	if err := e.DeferCreateMessage(ephemeral); err != nil {
+		return err
+	}
+	a := map[string]any{}
+	if title != "" {
+		a["title"] = title
+	}
+	msg := b.run(e.Ctx, c, "media_status", mustJSON(a), ephemeral)
+	_, err := e.UpdateInteractionResponse(updateFrom(msg))
+	return err
+}
+
+// onLink links the caller to the Seerr user whose own notification settings name this
+// Discord account. Setting that needs a Seerr login and running /link needs the Discord
+// account, so both sides are proven without anyone typing a password here.
+func (b *Bot) onLink(_ dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
+	ctx := e.Ctx
+	me := e.User().ID.String()
+	users, err := b.Seerr.Users(ctx)
+	if err != nil {
+		b.Log.Error("link: list seerr users", "err", err)
+		_, err = e.UpdateInteractionResponse(updateFrom(ephemeralText("I couldn't reach Seerr; try again later.")))
+		return err
+	}
+	var matches []seerr.User
+	for _, u := range users {
+		if id, err := b.Seerr.DiscordID(ctx, u.ID); err == nil && id == me {
+			matches = append(matches, u)
+		}
+	}
+	text := "No Seerr account names your Discord ID yet. In Seerr, open your profile → Settings → Notifications → Discord, paste your Discord user ID (" + me + "), save, then run /link again."
+	switch len(matches) {
+	case 1:
+		u := matches[0]
+		err := b.Store.LinkUser(ctx, store.User{DiscordID: me, DisplayName: e.User().EffectiveName(), SeerrUserID: u.ID, JellyfinUserID: u.JellyfinUserID, LinkedBy: "self"})
+		if err != nil {
+			return err
+		}
+		b.Store.Audit(ctx, store.AuditEntry{Actor: me, Action: "link", Target: fmt.Sprintf("seerr:%d", u.ID), Result: "self"})
+		text = fmt.Sprintf("Linked to Seerr user **%s**. Your requests now go through Seerr as you.", escape(u.DisplayName))
+	case 0:
+	default:
+		text = "More than one Seerr account names your Discord ID. Ask the admin to link you with /admin link."
+	}
+	_, err = e.UpdateInteractionResponse(updateFrom(ephemeralText(text)))
+	return err
+}
+
+func (b *Bot) onAdminLink(data dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	if c.Tier != authz.Admin {
+		return e.CreateMessage(ephemeralText("Only the admin can do that."))
+	}
+	member := data.User("member")
+	seerrID := data.Int("seerr_user")
+	if err := b.Store.LinkUser(e.Ctx, store.User{DiscordID: member.ID.String(), DisplayName: member.EffectiveName(), SeerrUserID: seerrID, LinkedBy: c.DiscordID}); err != nil {
+		return err
+	}
+	b.Store.Audit(e.Ctx, store.AuditEntry{Actor: c.DiscordID, Action: "link", Target: fmt.Sprintf("%s→seerr:%d", member.ID, seerrID), Result: "admin"})
+	return e.CreateMessage(ephemeralText(fmt.Sprintf("Linked %s to Seerr user %d.", member.Mention(), seerrID)))
+}
+
+func (b *Bot) onForget(_ dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := b.Store.ForgetUser(e.Ctx, e.User().ID.String()); err != nil {
+		return err
+	}
+	return e.CreateMessage(ephemeralText("Deleted your chat history with me. Your requests and their threads stay."))
+}
+
+func (b *Bot) onBudget(_ dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	l := b.Budget.Limits(c.Tier)
+	u, err := b.Store.GetUsage(e.Ctx, c.DiscordID, time.Now())
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("Today you've sent %d messages to me", u.Turns)
+	if l.DailyTurns > 0 {
+		text += fmt.Sprintf(" of %d", l.DailyTurns)
+	}
+	if l.DailyCostMicros > 0 {
+		text += fmt.Sprintf(" and used %.0f%% of your chat budget", 100*float64(u.CostMicros)/float64(l.DailyCostMicros))
+	}
+	text += fmt.Sprintf(". Book downloads: %d", u.BookJobs)
+	if l.BookJobsPerDay > 0 {
+		text += fmt.Sprintf(" of %d", l.BookJobsPerDay)
+	}
+	return e.CreateMessage(ephemeralText(text + ". Slash commands and buttons don't count against the chat budget."))
+}
+
+func (b *Bot) onPick(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	n, _ := strconv.Atoi(e.Vars["n"])
+	return b.pick(e, e.Vars["key"], n)
+}
+
+func (b *Bot) onSelect(data dc.SelectMenuInteractionData, e *handler.ComponentEvent) error {
+	sel, ok := data.(dc.StringSelectMenuInteractionData)
+	if !ok || len(sel.Values) == 0 {
+		return e.DeferUpdateMessage()
+	}
+	n, _ := strconv.Atoi(sel.Values[0])
+	return b.pick(e, e.Vars["key"], n)
+}
+
+// pick runs the tool behind a card's button. Only the person the card was made for can
+// press it, so nobody picks on someone else's behalf.
+func (b *Bot) pick(e *handler.ComponentEvent, key string, n int) error {
+	opts, owner, ok := b.choices.get(key)
+	if !ok || n < 0 || n >= len(opts) {
+		return e.CreateMessage(ephemeralText("Those choices have expired; ask again."))
+	}
+	if owner != e.User().ID.String() {
+		return e.CreateMessage(ephemeralText("That choice belongs to someone else. Ask for it yourself."))
+	}
+	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	if err := e.DeferUpdateMessage(); err != nil {
+		return err
+	}
+	o := opts[n]
+	msg := b.run(e.Ctx, c, o.Tool, o.Args, false)
+	_, err := e.UpdateInteractionResponse(updateFrom(msg))
+	return err
+}
+
+func (b *Bot) onConfirm(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	pending, err := b.Confirm.Redeem(e.Ctx, e.Vars["token"], e.User().ID.String())
+	if err != nil {
+		return e.CreateMessage(ephemeralText("That confirmation isn't valid for you, or it has expired."))
+	}
+	if err := e.DeferUpdateMessage(); err != nil {
+		return err
+	}
+	result, err := tools.ExecuteAction(e.Ctx, b.Deps, pending)
+	if err != nil {
+		result = tools.Explain(err)
+		var mue *media.UserError
+		if errors.As(err, &mue) {
+			result = mue.Msg
+		} else {
+			b.Log.Error("admin action failed", "action", pending.Action, "err", err)
+		}
+	}
+	comps := []dc.LayoutComponent{dc.NewTextDisplay("**" + escape(pending.Action) + ":** " + escape(result))}
+	flags := dc.MessageFlagIsComponentsV2
+	_, err = e.UpdateInteractionResponse(dc.MessageUpdate{Components: &comps, Flags: &flags})
+	return err
+}
+
+func (b *Bot) onDismiss(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	comps := []dc.LayoutComponent{dc.NewTextDisplay("-# Dismissed.")}
+	return e.UpdateMessage(dc.MessageUpdate{Components: &comps})
+}
+
+func (b *Bot) onRelease(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	idx, _ := strconv.Atoi(e.Vars["index"])
+	if err := b.Books.PickRelease(e.Ctx, c, e.Vars["request"], idx); err != nil {
+		return e.CreateMessage(ephemeralText(tools.Explain(err)))
+	}
+	return e.CreateMessage(ephemeralText("Trying that release; the card will update."))
+}
+
+func (b *Bot) onRequestStatus(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	if c.Tier == authz.None {
+		return e.CreateMessage(ephemeralText(noAccess))
+	}
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
+	if r, err := b.Store.GetRequest(e.Ctx, e.Vars["request"]); err == nil && !r.Kind.IsBook() {
+		b.Media.Refresh(e.Ctx, r.ID)
+	}
+	msg := b.run(e.Ctx, c, "media_status", mustJSON(map[string]string{"request_id": e.Vars["request"]}), true)
+	_, err := e.UpdateInteractionResponse(updateFrom(msg))
+	return err
+}
+
+func (b *Bot) onCancel(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	msg := b.run(e.Ctx, c, "admin_action", mustJSON(map[string]string{"action": "cancel", "request_id": e.Vars["request"]}), true)
+	return e.CreateMessage(msg)
+}
+
+// onAskAdmin passes a refused request to the admin, who decides for themselves. It grants
+// nothing on its own.
+func (b *Bot) onAskAdmin(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	opts, owner, ok := b.choices.get(e.Vars["key"])
+	if !ok || owner != e.User().ID.String() {
+		return e.CreateMessage(ephemeralText("That has expired; ask again."))
+	}
+	b.AlertAdmin(e.Ctx, fmt.Sprintf("%s asked for something above their access: `%s` %s", e.User().Mention(), opts[0].Tool, truncate(string(opts[0].Args), 300)))
+	return e.CreateMessage(ephemeralText("I've passed it to the admin."))
+}
+
+// AlertAdmin sends the admin a DM.
+func (b *Bot) AlertAdmin(ctx context.Context, text string) {
+	if b.client == nil || b.Config.AdminID == "" {
+		b.Log.Warn("admin alert not sent", "text", text)
+		return
+	}
+	ch, err := b.client.Rest.CreateDMChannel(mustID(b.Config.AdminID))
+	if err == nil {
+		_, err = b.client.Rest.CreateMessage(ch.ID(), dc.MessageCreate{Content: truncate(text, 1900), AllowedMentions: &dc.AllowedMentions{}})
+	}
+	if err != nil {
+		b.Log.Error("admin alert", "err", err)
+	}
+}
+
+// onMessage hands free text to the agent: DMs, mentions, and anything in the ask channel.
+func (b *Bot) onMessage(e *events.MessageCreate) {
+	m := e.Message
+	if m.Author.Bot || m.Author.System || b.client == nil {
+		return
+	}
+	self := b.client.ApplicationID
+	mentioned := false
+	for _, u := range m.Mentions {
+		if u.ID == self {
+			mentioned = true
+		}
+	}
+	isDM := m.GuildID == nil
+	inAsk := b.Config.AskChannelID != "" && m.ChannelID.String() == b.Config.AskChannelID
+	if !isDM && !mentioned && !inAsk {
+		return
+	}
+	if !isDM && m.GuildID.String() != b.Config.GuildID {
+		return
+	}
+	text := strings.TrimSpace(strings.NewReplacer("<@"+self.String()+">", "", "<@!"+self.String()+">", "").Replace(m.Content))
+	if text == "" {
+		return
+	}
+	go b.answer(m, text, isDM)
+}
+
+func (b *Bot) answer(m dc.Message, text string, isDM bool) {
+	ctx := context.Background()
+	var member *dc.ResolvedMember
+	if m.Member != nil {
+		member = &dc.ResolvedMember{Member: *m.Member}
+	}
+	c, _ := b.caller(ctx, m.Author, member)
+	reply := func(msg dc.MessageCreate) {
+		msg.MessageReference = &dc.MessageReference{MessageID: &m.ID, ChannelID: &m.ChannelID}
+		if _, err := b.client.Rest.CreateMessage(m.ChannelID, msg); err != nil {
+			b.Log.Error("reply", "err", err)
+		}
+	}
+	if c.Tier == authz.None {
+		if isDM {
+			reply(dc.MessageCreate{Content: noAccess})
+		}
+		return
+	}
+	done, err := b.Budget.StartChat(c)
+	if err != nil {
+		reply(dc.MessageCreate{Content: err.Error()})
+		return
+	}
+	defer done()
+	b.client.Rest.SendTyping(m.ChannelID)
+	out, err := b.Agent.Turn(ctx, agent.Input{Caller: c, ChannelID: m.ChannelID.String(), Text: text, TraceID: newTraceID()})
+	if err != nil {
+		b.Log.Error("agent turn", "err", err)
+		reply(dc.MessageCreate{Content: "I can't reach my model right now. Slash commands like /request and /status still work."})
+		return
+	}
+	reply(b.viewMessage(c, out.Text, out.Views, false))
+}
+
+func newTraceID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// choiceStore keeps the options behind buttons for an hour. Custom ids are short, so the
+// arguments live here and the button carries only a key.
+type choiceStore struct {
+	mu      sync.Mutex
+	entries map[string]choiceEntry
+}
+
+type choiceEntry struct {
+	options []tools.Option
+	owner   string
+	at      time.Time
+}
+
+func (s *choiceStore) put(opts []tools.Option, owner string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.entries == nil {
+		s.entries = map[string]choiceEntry{}
+	}
+	for k, e := range s.entries {
+		if time.Since(e.at) > time.Hour {
+			delete(s.entries, k)
+		}
+	}
+	var raw [6]byte
+	rand.Read(raw[:])
+	key := hex.EncodeToString(raw[:])
+	s.entries[key] = choiceEntry{opts, owner, time.Now()}
+	return key
+}
+
+func (s *choiceStore) get(key string) ([]tools.Option, string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[key]
+	if !ok || time.Since(e.at) > time.Hour {
+		return nil, "", false
+	}
+	return e.options, e.owner, true
+}
+
+// restPoster is the Tracker's Poster backed by Discord's REST API.
+type restPoster struct{ c *dbot.Client }
+
+func (p restPoster) CreateThread(_ context.Context, channelID, name string) (string, error) {
+	t, err := p.c.Rest.CreateThread(mustID(channelID), dc.GuildPublicThreadCreate{Name: name, AutoArchiveDuration: dc.AutoArchiveDuration1w})
+	if err != nil {
+		return "", err
+	}
+	return t.ID().String(), nil
+}
+
+func (p restPoster) Send(_ context.Context, channelID string, msg dc.MessageCreate) (string, error) {
+	m, err := p.c.Rest.CreateMessage(mustID(channelID), msg)
+	if err != nil {
+		return "", err
+	}
+	return m.ID.String(), nil
+}
+
+func (p restPoster) Edit(_ context.Context, channelID, messageID string, msg dc.MessageUpdate) error {
+	_, err := p.c.Rest.UpdateMessage(mustID(channelID), mustID(messageID), msg)
+	return err
+}
+
+func (p restPoster) AddMember(_ context.Context, threadID, userID string) error {
+	return p.c.Rest.AddThreadMember(mustID(threadID), mustID(userID))
+}
+
+// members looks up a member's roles for DMs, where Discord sends none.
+type members struct{ c *dbot.Client }
+
+func (m members) MemberRoles(_ context.Context, guildID, userID string) ([]string, error) {
+	mem, err := m.c.Rest.GetMember(mustID(guildID), mustID(userID))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range mem.RoleIDs {
+		out = append(out, r.String())
+	}
+	return out, nil
+}
