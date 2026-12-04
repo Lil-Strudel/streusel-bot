@@ -1,0 +1,169 @@
+{
+ "ct": "audiobook",
+ "lang": "en",
+ "search": {
+  "books": [
+   {
+    "provider_id": "a1",
+    "title": "Dune"
+   },
+   {
+    "provider_id": "a2",
+    "title": "Dune Messiah"
+   },
+   {
+    "provider_id": "a3",
+    "title": "Dune: The Graphic Novel"
+   }
+  ]
+ },
+ "releases": {
+  "book": {
+   "provider_id": "a1",
+   "title": "Dune",
+   "authors": [
+    "Frank Herbert",
+    "Scott Brick"
+   ],
+   "publish_year": 1965,
+   "series_name": "Dune",
+   "series_position": 1.0
+  },
+  "releases": [
+   {
+    "title": "Frank Herbert - Dune (Unabridged) m4b",
+    "protocol": "torrent",
+    "seeders": 20,
+    "format": null,
+    "size": null,
+    "size_bytes": 900000000,
+    "language": null,
+    "source_id": "Frank Herbert - Dune",
+    "extra": {}
+   },
+   {
+    "title": "Dune - Frank Herbert mp3 64kbps",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 400000000,
+    "language": null,
+    "source_id": "Dune - Frank Herbert",
+    "extra": {}
+   },
+   {
+    "title": "Dune - Frank Herbert m4a",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 500000000,
+    "language": null,
+    "source_id": "Dune - Frank Herbert",
+    "extra": {}
+   },
+   {
+    "title": "Dune - Frank Herbert",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "flac",
+    "size": null,
+    "size_bytes": 2000000000,
+    "language": null,
+    "source_id": "Dune - Frank Herbert",
+    "extra": {}
+   },
+   {
+    "title": "Dune Frank Herbert",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 600000000,
+    "language": null,
+    "source_id": "Dune Frank Herbert",
+    "extra": {}
+   },
+   {
+    "title": "Dune - Frank Herbert - Dramatized BBC Radio Cast mp3",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 300000000,
+    "language": null,
+    "source_id": "Dune - Frank Herbert",
+    "extra": {}
+   },
+   {
+    "title": "Dune - Frank Herbert m4b",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 50000000,
+    "language": null,
+    "source_id": "Dune - Frank Herbert",
+    "extra": {}
+   },
+   {
+    "title": "Dune - Frank Herbert m4b",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 4000000000,
+    "language": null,
+    "source_id": "Dune - Frank Herbert",
+    "extra": {
+     "downloads": 3
+    }
+   },
+   {
+    "title": "Dune Messiah - Frank Herbert m4b",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 700000000,
+    "language": null,
+    "source_id": "Dune Messiah - Frank",
+    "extra": {}
+   },
+   {
+    "title": "Dune 2 - Frank Herbert m4b",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 650000000,
+    "language": null,
+    "source_id": "Dune 2 - Frank Herbe",
+    "extra": {}
+   },
+   {
+    "title": "Dune Book 1 - Frank Herbert mp3",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 550000000,
+    "language": null,
+    "source_id": "Dune Book 1 - Frank ",
+    "extra": {}
+   },
+   {
+    "title": "Frank Herbert - Dune (Spanish) mp3",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 500000000,
+    "language": null,
+    "source_id": "Frank Herbert - Dune",
+    "extra": {}
+   }
+  ]
+ }
+}

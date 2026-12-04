@@ -1,0 +1,106 @@
+{
+ "ct": "ebook",
+ "lang": "en",
+ "search": {
+  "books": [
+   {
+    "provider_id": "p1",
+    "title": "Pride and Prejudice"
+   },
+   {
+    "provider_id": "p2",
+    "title": "Pride and Prejudice and Zombies"
+   }
+  ]
+ },
+ "releases": {
+  "book": {
+   "provider_id": "p1",
+   "title": "Pride & Prejudice",
+   "authors": [
+    "Jane Austen"
+   ],
+   "series_name": null,
+   "series_position": null
+  },
+  "releases": [
+   {
+    "title": "Pride and Prejudice - Jane Austen [EPUB]",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Pride and Prejudice ",
+    "extra": {}
+   },
+   {
+    "title": "Pride.&amp;.Prejudice.Jane.Austen.epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Pride.&amp;.Prejudic",
+    "extra": {}
+   },
+   {
+    "title": "Orgueil et Préjugés - Jane Austen (French Edition) epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Orgueil et Préjugés ",
+    "extra": {}
+   },
+   {
+    "title": "Pride and Prejudice and Zombies - Jane Austen epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Pride and Prejudice ",
+    "extra": {}
+   },
+   {
+    "title": "Jane Austen’s Pride & Prejudice epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Jane Austen’s Pride ",
+    "extra": {}
+   },
+   {
+    "title": "Pride and Prejudice: A Novel by Jane Austen epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Pride and Prejudice:",
+    "extra": {}
+   },
+   {
+    "title": "PRIDE AND PREJUDICE — JANE AUSTEN — ÉDITION epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "PRIDE AND PREJUDICE ",
+    "extra": {}
+   }
+  ]
+ }
+}

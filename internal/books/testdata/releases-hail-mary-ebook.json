@@ -1,0 +1,237 @@
+{
+ "ct": "ebook",
+ "lang": "en",
+ "search": {
+  "books": [
+   {
+    "provider_id": "hc-1",
+    "title": "Project Hail Mary"
+   },
+   {
+    "provider_id": "hc-2",
+    "title": "Hail Mary Pass: A Football Story"
+   },
+   {
+    "provider_id": "hc-3",
+    "title": "Project Hail Mary: Summary and Analysis"
+   }
+  ]
+ },
+ "releases": {
+  "book": {
+   "provider_id": "hc-1",
+   "title": "Project Hail Mary",
+   "authors": [
+    "Andy Weir"
+   ],
+   "publish_year": 2021,
+   "series_name": null,
+   "series_position": null,
+   "subtitle": null,
+   "cover_url": "https://img/x.jpg",
+   "description": "Astronaut."
+  },
+  "releases": [
+   {
+    "title": "Andy Weir - Project Hail Mary (2021) [EPUB]",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": "1.2 MB",
+    "size_bytes": 1200000.0,
+    "language": null,
+    "source_id": "Andy Weir - Project ",
+    "extra": {
+     "downloads": 40
+    }
+   },
+   {
+    "title": "Project Hail Mary",
+    "protocol": "torrent",
+    "seeders": 0,
+    "format": "epub",
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Project Hail Mary",
+    "extra": {}
+   },
+   {
+    "title": "Project Hail Mary (German Edition)",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "epub",
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Project Hail Mary (G",
+    "extra": {}
+   },
+   {
+    "title": "Projekt Hail Mary - Andy Weir - deutsch epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Projekt Hail Mary - ",
+    "extra": {}
+   },
+   {
+    "title": "Princess of Hail Mary by Someone",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "epub",
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Princess of Hail Mar",
+    "extra": {}
+   },
+   {
+    "title": "Project Hail Mary Summary - Andy Weir epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 500000.0,
+    "language": null,
+    "source_id": "Project Hail Mary Su",
+    "extra": {}
+   },
+   {
+    "title": "Andy Weir Collection (5 books) epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 9000000,
+    "language": null,
+    "source_id": "Andy Weir Collection",
+    "extra": {
+     "files": 5
+    }
+   },
+   {
+    "title": "Project Hail Mary - Andy Weir.mobi",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Project Hail Mary - ",
+    "extra": {}
+   },
+   {
+    "title": "Project Hail Mary - Andy Weir",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "pdf",
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Project Hail Mary - ",
+    "extra": {}
+   },
+   {
+    "title": "Project Hail Mary - Andy Weir",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "epub",
+    "size": null,
+    "size_bytes": 2000000,
+    "language": "de",
+    "source_id": "Project Hail Mary - ",
+    "extra": {}
+   },
+   {
+    "title": "Project Hail Mary - Andy Weir epub",
+    "protocol": "torrent",
+    "seeders": 12,
+    "format": null,
+    "size": null,
+    "size_bytes": 50000,
+    "language": null,
+    "source_id": "Project Hail Mary - ",
+    "extra": {}
+   },
+   {
+    "title": "Project.Hail.Mary.Andy.Weir.SWEDISH.RETAIL.EPUB",
+    "protocol": "torrent",
+    "seeders": 3,
+    "format": null,
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Project.Hail.Mary.An",
+    "extra": {}
+   },
+   {
+    "title": "Project Hail Mary - Andy Weir",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "epub",
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Project Hail Mary - ",
+    "extra": {
+     "publisher": "RoyalRoad",
+     "book_title": "Project Hail Mary"
+    }
+   },
+   {
+    "title": "Andy Weir - Project Hail Mary",
+    "protocol": "torrent",
+    "seeders": 30,
+    "format": "epub",
+    "size": "1.5 MB",
+    "size_bytes": 1500000.0,
+    "language": null,
+    "source_id": "Andy Weir - Project ",
+    "extra": {
+     "downloads": 5
+    }
+   },
+   {
+    "title": "Hail Mary Pass A Football Story Andy Weir",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "epub",
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Hail Mary Pass A Foo",
+    "extra": {}
+   },
+   {
+    "title": "Project Hail Mary - Andy Weir",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "EPUB",
+    "size": null,
+    "size_bytes": 150000000,
+    "language": null,
+    "source_id": "Project Hail Mary - ",
+    "extra": {}
+   },
+   {
+    "title": "Untitled",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": "epub",
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Untitled",
+    "extra": {
+     "book_title": "Project Hail Mary",
+     "author": "Andy Weir",
+     "files": "2"
+    }
+   }
+  ]
+ }
+}

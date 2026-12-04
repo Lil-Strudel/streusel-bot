@@ -1,0 +1,69 @@
+{
+ "ct": "ebook",
+ "lang": "de",
+ "search": {
+  "books": [
+   {
+    "provider_id": "t1",
+    "title": "Der Hobbit"
+   }
+  ]
+ },
+ "releases": {
+  "book": {
+   "provider_id": "t1",
+   "title": "Der Hobbit",
+   "authors": [
+    "J. R. R. Tolkien"
+   ],
+   "series_name": null,
+   "series_position": null
+  },
+  "releases": [
+   {
+    "title": "Der Hobbit - J.R.R. Tolkien epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Der Hobbit - J.R.R. ",
+    "extra": {}
+   },
+   {
+    "title": "Der Hobbit (German Edition) - Tolkien epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "Der Hobbit (German E",
+    "extra": {}
+   },
+   {
+    "title": "The Hobbit - Tolkien - English epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": null,
+    "source_id": "The Hobbit - Tolkien",
+    "extra": {}
+   },
+   {
+    "title": "Der Hobbit - Tolkien epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 1000000,
+    "language": "de",
+    "source_id": "Der Hobbit - Tolkien",
+    "extra": {}
+   }
+  ]
+ }
+}

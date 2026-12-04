@@ -1,0 +1,139 @@
+{
+ "ct": "ebook",
+ "lang": "en",
+ "search": {
+  "books": [
+   {
+    "provider_id": 7,
+    "title": "The Way of Kings"
+   },
+   {
+    "provider_id": 8,
+    "title": "Words of Radiance"
+   },
+   {
+    "provider_id": 9,
+    "title": "The Way of Kings Prime"
+   },
+   {
+    "provider_id": 10,
+    "title": "Kings"
+   }
+  ]
+ },
+ "releases": {
+  "book": {
+   "provider_id": 7,
+   "title": "The Way of Kings",
+   "authors": [
+    "Brandon Sanderson"
+   ],
+   "publish_year": 2010,
+   "series_name": "The Stormlight Archive",
+   "series_position": 1,
+   "subtitle": null,
+   "cover_url": null
+  },
+  "releases": [
+   {
+    "title": "The Stormlight Archive 02 - Words of Radiance - Brandon Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 3000000,
+    "language": null,
+    "source_id": "The Stormlight Archi",
+    "extra": {}
+   },
+   {
+    "title": "Stormlight Archive #1 - The Way of Kings - Brandon Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 3000000,
+    "language": null,
+    "source_id": "Stormlight Archive #",
+    "extra": {}
+   },
+   {
+    "title": "The Way of Kings: Book 1 of the Stormlight Archive by Brandon Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 3500000.0,
+    "language": null,
+    "source_id": "The Way of Kings: Bo",
+    "extra": {}
+   },
+   {
+    "title": "The Stormlight Archive Books 1-4 Brandon Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 12000000,
+    "language": null,
+    "source_id": "The Stormlight Archi",
+    "extra": {}
+   },
+   {
+    "title": "Brandon Sanderson - The Stormlight Archive complete series epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 14000000,
+    "language": null,
+    "source_id": "Brandon Sanderson - ",
+    "extra": {}
+   },
+   {
+    "title": "The Way of Kings Prime - Brandon Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 3000000,
+    "language": null,
+    "source_id": "The Way of Kings Pri",
+    "extra": {}
+   },
+   {
+    "title": "Way of Kings - Brandon Sanderson [Illustrated Edition] epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 4000000,
+    "language": null,
+    "source_id": "Way of Kings - Brand",
+    "extra": {}
+   },
+   {
+    "title": "The Way of Kings (Stormlight Archive, Vol. 1) - Brandon Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 3200000.0,
+    "language": null,
+    "source_id": "The Way of Kings (St",
+    "extra": {}
+   },
+   {
+    "title": "Brandon Sanderson The Way of Kings 2010 retail epub",
+    "protocol": "torrent",
+    "seeders": 4,
+    "format": null,
+    "size": null,
+    "size_bytes": 3100000.0,
+    "language": null,
+    "source_id": "Brandon Sanderson Th",
+    "extra": {}
+   }
+  ]
+ }
+}

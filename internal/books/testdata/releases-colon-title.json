@@ -1,0 +1,84 @@
+{
+ "ct": "ebook",
+ "lang": "en",
+ "search": {
+  "books": [
+   {
+    "provider_id": "m1",
+    "title": "Mistborn: The Final Empire"
+   },
+   {
+    "provider_id": "m2",
+    "title": "The Well of Ascension"
+   }
+  ]
+ },
+ "releases": {
+  "book": {
+   "provider_id": "m1",
+   "title": "Mistborn: The Final Empire",
+   "authors": [
+    "Brandon Sanderson"
+   ],
+   "series_name": "Mistborn",
+   "series_position": 1
+  },
+  "releases": [
+   {
+    "title": "The Final Empire - Brandon Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "The Final Empire - B",
+    "extra": {}
+   },
+   {
+    "title": "Mistborn - The Final Empire (Mistborn #1) epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Mistborn - The Final",
+    "extra": {}
+   },
+   {
+    "title": "Mistborn 1 The Final Empire Sanderson epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "Mistborn 1 The Final",
+    "extra": {}
+   },
+   {
+    "title": "Brandon Sanderson Mistborn Trilogy epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 6000000,
+    "language": null,
+    "source_id": "Brandon Sanderson Mi",
+    "extra": {}
+   },
+   {
+    "title": "The Final Empire Strikes Back epub",
+    "protocol": "usenet",
+    "seeders": null,
+    "format": null,
+    "size": null,
+    "size_bytes": 2000000,
+    "language": null,
+    "source_id": "The Final Empire Str",
+    "extra": {}
+   }
+  ]
+ }
+}
