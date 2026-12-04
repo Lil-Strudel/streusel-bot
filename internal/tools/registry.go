@@ -17,6 +17,8 @@ import (
 	"unicode"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Lil-Strudel/streusel-bot/internal/authz"
 	"github.com/Lil-Strudel/streusel-bot/internal/books"
@@ -24,6 +26,7 @@ import (
 	"github.com/Lil-Strudel/streusel-bot/internal/llm"
 	"github.com/Lil-Strudel/streusel-bot/internal/media"
 	"github.com/Lil-Strudel/streusel-bot/internal/store"
+	"github.com/Lil-Strudel/streusel-bot/internal/telemetry"
 )
 
 type Frontend string
@@ -123,6 +126,8 @@ func (r *Registry) Has(name string) bool {
 
 func (r *Registry) Run(ctx context.Context, name string, c Call) (res Result, err error) {
 	start := time.Now()
+	ctx, span := telemetry.Tracer.Start(ctx, "tool."+name, trace.WithAttributes(attribute.String("streusel.frontend", string(c.Frontend))))
+	defer span.End()
 	defer func() {
 		if r.Record == nil {
 			return
@@ -144,6 +149,12 @@ func (r *Registry) Run(ctx context.Context, name string, c Call) (res Result, er
 		}
 		if err != nil {
 			tc.Error = err.Error()
+			span.SetAttributes(attribute.String("streusel.outcome", tc.Outcome))
+		}
+		telemetry.ToolCalls.WithLabelValues(name, c.Caller.Tier.String(), string(c.Frontend), tc.Outcome).Inc()
+		telemetry.ToolDuration.WithLabelValues(name).Observe(tc.Duration.Seconds())
+		if tc.Outcome == "denied" {
+			telemetry.PermissionDeny.WithLabelValues(name, c.Caller.Tier.String()).Inc()
 		}
 		r.Record(ctx, tc)
 	}()

@@ -28,6 +28,7 @@ import (
 	"github.com/Lil-Strudel/streusel-bot/internal/clients/seerr"
 	"github.com/Lil-Strudel/streusel-bot/internal/media"
 	"github.com/Lil-Strudel/streusel-bot/internal/store"
+	"github.com/Lil-Strudel/streusel-bot/internal/telemetry"
 	"github.com/Lil-Strudel/streusel-bot/internal/tools"
 )
 
@@ -99,7 +100,8 @@ func (b *Bot) Open(ctx context.Context) error {
 			gateway.IntentGuilds, gateway.IntentGuildMessages, gateway.IntentDirectMessages, gateway.IntentMessageContent)),
 		dbot.WithEventListeners(r),
 		dbot.WithEventListenerFunc(b.onMessage),
-		dbot.WithEventListenerFunc(func(*events.Ready) { b.setUp(true) }),
+		dbot.WithEventListenerFunc(func(*events.Ready) { b.setUp(true); telemetry.GatewayUp.Set(1) }),
+		dbot.WithEventListenerFunc(func(*events.Resumed) { b.setUp(true); telemetry.GatewayUp.Set(1) }),
 	)
 	if err != nil {
 		return err
@@ -211,7 +213,16 @@ func (b *Bot) run(ctx context.Context, c authz.Caller, name string, args json.Ra
 	if err := b.Budget.AllowCommand(c); err != nil {
 		return ephemeralText(err.Error())
 	}
-	res, err := b.Registry.Run(ctx, name, tools.Call{Caller: c, Args: args, Frontend: tools.FromDirect, TraceID: newTraceID()})
+	ctx, span := telemetry.Tracer.Start(ctx, "discord.interaction")
+	defer span.End()
+	res, err := b.Registry.Run(ctx, name, tools.Call{Caller: c, Args: args, Frontend: tools.FromDirect, TraceID: telemetry.TraceID(ctx)})
+	if err != nil && !errors.Is(err, authz.ErrDenied) {
+		var ue *tools.UserError
+		var ve *tools.ValidationError
+		if !errors.As(err, &ue) && !errors.As(err, &ve) {
+			b.Log.Error("tool failed", "tool", name, "err", err, "trace_id", telemetry.TraceID(ctx))
+		}
+	}
 	if err != nil {
 		msg := ephemeralText(tools.Explain(err))
 		if errors.Is(err, authz.ErrDenied) && c.Tier != authz.None {
@@ -635,19 +646,15 @@ func (b *Bot) answer(m dc.Message, text string, isDM bool) {
 	}
 	defer done()
 	b.client.Rest.SendTyping(m.ChannelID)
-	out, err := b.Agent.Turn(ctx, agent.Input{Caller: c, ChannelID: m.ChannelID.String(), Text: text, TraceID: newTraceID()})
+	ctx, span := telemetry.Tracer.Start(ctx, "discord.message")
+	defer span.End()
+	out, err := b.Agent.Turn(ctx, agent.Input{Caller: c, ChannelID: m.ChannelID.String(), Text: text})
 	if err != nil {
-		b.Log.Error("agent turn", "err", err)
+		b.Log.Error("agent turn", "err", err, "trace_id", telemetry.TraceID(ctx))
 		reply(dc.MessageCreate{Content: "I can't reach my model right now. Slash commands like /request and /status still work."})
 		return
 	}
 	reply(b.viewMessage(c, out.Text, out.Views, false))
-}
-
-func newTraceID() string {
-	var b [16]byte
-	rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 // choiceStore keeps the options behind buttons for an hour. Custom ids are short, so the

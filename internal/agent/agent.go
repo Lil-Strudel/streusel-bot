@@ -5,8 +5,11 @@ package agent
 
 import (
 	"context"
+
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"log/slog"
 	"strings"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/Lil-Strudel/streusel-bot/internal/budget"
 	"github.com/Lil-Strudel/streusel-bot/internal/llm"
 	"github.com/Lil-Strudel/streusel-bot/internal/store"
+	"github.com/Lil-Strudel/streusel-bot/internal/telemetry"
 	"github.com/Lil-Strudel/streusel-bot/internal/tools"
 )
 
@@ -76,6 +80,12 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 	start := a.now()
 	ctx, cancel := context.WithTimeout(ctx, orDefault(a.Timeout, 90*time.Second))
 	defer cancel()
+	ctx, span := telemetry.Tracer.Start(ctx, "agent.turn", trace.WithAttributes(
+		attribute.String("gen_ai.system", a.Provider.Name()), attribute.String("streusel.tier", in.Caller.Tier.String())))
+	defer span.End()
+	if in.TraceID == "" {
+		in.TraceID = telemetry.TraceID(ctx)
+	}
 
 	conv, err := a.Store.Conversation(ctx, in.Caller.DiscordID, in.ChannelID, a.Provider.Name(), orDefault(a.Idle, 30*time.Minute))
 	if err != nil {
@@ -95,6 +105,8 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 
 	finish := func(stop, text string) (Output, error) {
 		out.Stop, out.Text = stop, strings.TrimSpace(text)
+		telemetry.AgentTurns.WithLabelValues(a.Provider.Name(), stop).Inc()
+		span.SetAttributes(attribute.String("streusel.stop", stop), attribute.Int("streusel.tool_calls", toolCalls))
 		bg := context.WithoutCancel(ctx)
 		if err := a.Store.AppendMessages(bg, conv.ID, turn); err != nil {
 			a.Log.Error("save conversation", "err", err)
@@ -109,6 +121,7 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 		if err := a.Budget.CheckModel(ctx, in.Caller, step == 0); err != nil {
 			var ex *budget.ExhaustedError
 			if errors.As(err, &ex) {
+				telemetry.BudgetExhausted.WithLabelValues(in.Caller.Tier.String()).Inc()
 				if step == 0 {
 					return Output{Text: fmt.Sprintf("Sorry, %s. Slash commands like /request and /status still work.", ex.Error()), Stop: "budget"}, nil
 				}
@@ -116,13 +129,22 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 			}
 			return Output{}, err
 		}
-		resp, err := a.Provider.Complete(ctx, llm.Request{
+		callStart := time.Now()
+		llmCtx, llmSpan := telemetry.Tracer.Start(ctx, "llm.call")
+		resp, err := a.Provider.Complete(llmCtx, llm.Request{
 			System:    SystemPrompt,
 			Messages:  append(append([]llm.Message{}, history...), turn...),
 			Tools:     defs,
 			MaxTokens: orDefault(a.MaxTokens, 4096),
 			Hints:     llm.Hints{CacheStablePrefix: true, Effort: a.Effort},
 		})
+		telemetry.LLMDuration.WithLabelValues(a.Provider.Name()).Observe(time.Since(callStart).Seconds())
+		llmSpan.SetAttributes(attribute.Int("gen_ai.usage.input_tokens", resp.Usage.InputTokens),
+			attribute.Int("gen_ai.usage.output_tokens", resp.Usage.OutputTokens), attribute.String("gen_ai.response.finish_reason", string(resp.Stop)))
+		if err != nil {
+			llmSpan.RecordError(err)
+		}
+		llmSpan.End()
 		if err != nil {
 			if step == 0 {
 				return Output{}, fmt.Errorf("model: %w", err)
@@ -131,6 +153,12 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 		}
 		out.Usage.Add(resp.Usage)
 		c := a.Price.CostMicros(resp.Usage)
+		p := a.Provider.Name()
+		telemetry.LLMTokens.WithLabelValues(p, "input").Add(float64(resp.Usage.InputTokens))
+		telemetry.LLMTokens.WithLabelValues(p, "output").Add(float64(resp.Usage.OutputTokens))
+		telemetry.LLMTokens.WithLabelValues(p, "cache_read").Add(float64(resp.Usage.CacheReadTokens))
+		telemetry.LLMTokens.WithLabelValues(p, "cache_write").Add(float64(resp.Usage.CacheWriteTokens))
+		telemetry.LLMCost.WithLabelValues(p).Add(float64(c))
 		cost += c
 		a.Budget.Charge(ctx, in.Caller, store.Usage{TokensIn: resp.Usage.InputTokens + resp.Usage.CacheReadTokens + resp.Usage.CacheWriteTokens,
 			TokensOut: resp.Usage.OutputTokens, CostMicros: c})
