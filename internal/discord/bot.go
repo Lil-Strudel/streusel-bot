@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/Lil-Strudel/streusel-bot/internal/authz"
 	"github.com/Lil-Strudel/streusel-bot/internal/books"
 	"github.com/Lil-Strudel/streusel-bot/internal/budget"
+	"github.com/Lil-Strudel/streusel-bot/internal/clients/httpx"
 	"github.com/Lil-Strudel/streusel-bot/internal/clients/seerr"
 	"github.com/Lil-Strudel/streusel-bot/internal/media"
 	"github.com/Lil-Strudel/streusel-bot/internal/store"
@@ -407,10 +409,20 @@ func (b *Bot) onLink(_ dc.SlashCommandInteractionData, e *handler.CommandEvent) 
 		return err
 	}
 	var matches []seerr.User
+	var forbidden error
 	for _, u := range users {
-		if id, err := b.Seerr.DiscordID(ctx, u.ID); err == nil && id == me {
+		id, err := b.Seerr.DiscordID(ctx, u.ID)
+		if httpx.IsStatus(err, http.StatusForbidden) {
+			forbidden = err
+		}
+		if err == nil && id == me {
 			matches = append(matches, u)
 		}
+	}
+	if len(matches) == 0 && forbidden != nil {
+		b.Log.Error("link: streusel's Seerr user cannot read other users' settings; give it Manage Users", "err", forbidden)
+		_, err = e.UpdateInteractionResponse(updateFrom(ephemeralText("I'm not allowed to read Seerr's user settings yet, so I can't find your account. The admin needs to give Streusel's Seerr user the Manage Users permission.")))
+		return err
 	}
 	text := "No Seerr account names your Discord ID yet. In Seerr, open your profile → Settings → Notifications → Discord, paste your Discord user ID (" + me + "), save, then run /link again."
 	switch len(matches) {

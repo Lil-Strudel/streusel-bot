@@ -284,7 +284,7 @@ one and records it in `streusel.md`:
 | Anthropic | an API key in its own workspace, with a spend limit | deleting the key |
 | Jellyfin | a named API key, `streusel` (Dashboard → API Keys) | deleting the key |
 | Kavita | the API key of a dedicated `streusel` user with no admin role | resetting the key or deleting the user |
-| Seerr | a dedicated local user, `streusel`, with Request + Manage Requests, using a session login. Seerr has only one global API key | disabling the user or changing its password |
+| Seerr | a dedicated local user, `streusel`, with Request + Manage Requests + Manage Users (Seerr needs both Manage permissions to request on a user's behalf, and Manage Users to read their Discord ID), using a session login. Seerr has only one global API key | disabling the user or changing its password |
 | Shelfmark | a dedicated user or key, if v1.7.2 supports one (spike) | deleting it |
 | qBittorrent | a `streusel` login (spike: qBittorrent's WebUI has one account built in) | changing the password |
 | Sonarr, Radarr, SABnzbd | these support **one API key per instance** (spike to confirm) | see below |
