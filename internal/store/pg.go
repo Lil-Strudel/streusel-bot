@@ -267,6 +267,17 @@ func (s *PG) HasPendingJob(ctx context.Context, kind, requestID string) (bool, e
 	return ok, err
 }
 
+func (s *PG) PendingJob(ctx context.Context, kind, requestID string) (Job, error) {
+	var j Job
+	err := s.pool.QueryRow(ctx, `SELECT id, kind, coalesce(request_id::text, ''), payload, attempts, run_after, last_error FROM jobs
+		WHERE done_at IS NULL AND kind = $1 AND request_id = $2 ORDER BY id LIMIT 1`, kind, nullUUID(requestID)).
+		Scan(&j.ID, &j.Kind, &j.RequestID, &j.Payload, &j.Attempts, &j.RunAfter, &j.LastError)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Job{}, ErrNotFound
+	}
+	return j, err
+}
+
 func (s *PG) SavePendingAction(ctx context.Context, a PendingAction) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO pending_actions (token_hash, action, target, requested_by, confirm_by, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6)`, a.TokenHash, a.Action, a.Target, a.RequestedBy, a.ConfirmBy, a.ExpiresAt)

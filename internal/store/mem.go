@@ -247,6 +247,21 @@ func (m *Mem) HasPendingJob(_ context.Context, kind, requestID string) (bool, er
 	return false, nil
 }
 
+func (m *Mem) PendingJob(_ context.Context, kind, requestID string) (Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var best *memJob
+	for _, j := range m.jobs {
+		if !j.done && j.Kind == kind && j.RequestID == requestID && (best == nil || j.ID < best.ID) {
+			best = j
+		}
+	}
+	if best == nil {
+		return Job{}, ErrNotFound
+	}
+	return best.Job, nil
+}
+
 // PendingJobs lists unfinished jobs, for tests.
 func (m *Mem) PendingJobs() []Job {
 	m.mu.Lock()

@@ -89,6 +89,12 @@ func suite(t *testing.T, s Store) {
 		if ok, _ := s.HasPendingJob(ctx, "book", r.ID); !ok {
 			t.Error("HasPendingJob = false")
 		}
+		if j, err := s.PendingJob(ctx, "book", r.ID); err != nil || j.ID != id {
+			t.Errorf("PendingJob = %+v, %v", j, err)
+		}
+		if _, err := s.PendingJob(ctx, "other", r.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("PendingJob(other) err = %v", err)
+		}
 		if err := s.RescheduleJob(ctx, id, time.Now().Add(-time.Second), json.RawMessage(`{"step":"queue"}`), "retry"); err != nil {
 			t.Fatal(err)
 		}

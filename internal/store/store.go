@@ -204,6 +204,8 @@ type Jobs interface {
 	FinishJob(ctx context.Context, id int64) error
 	RescheduleJob(ctx context.Context, id int64, runAfter time.Time, payload json.RawMessage, lastError string) error
 	HasPendingJob(ctx context.Context, kind, requestID string) (bool, error)
+	// PendingJob returns the oldest unfinished job of a kind for a request.
+	PendingJob(ctx context.Context, kind, requestID string) (Job, error)
 }
 
 type Actions interface {
