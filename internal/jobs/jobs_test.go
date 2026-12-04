@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,12 +15,20 @@ import (
 func TestRunner(t *testing.T) {
 	ctx := context.Background()
 	s := store.NewMem()
+	// The runner runs jobs in parallel, so the counter is locked.
+	var mu sync.Mutex
 	runs := map[string]int{}
+	count := func(k string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		runs[k]++
+		return runs[k]
+	}
 	r := &Runner{Store: s, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Handlers: map[string]Handler{
-		"once":  func(context.Context, store.Job) Result { runs["once"]++; return Finish() },
-		"again": func(context.Context, store.Job) Result { runs["again"]++; return Again(0, map[string]int{"n": runs["again"]}) },
-		"boom":  func(context.Context, store.Job) Result { runs["boom"]++; panic("boom") },
-		"err":   func(context.Context, store.Job) Result { runs["err"]++; return Retry(time.Hour, errors.New("down")) },
+		"once":  func(context.Context, store.Job) Result { count("once"); return Finish() },
+		"again": func(context.Context, store.Job) Result { return Again(0, map[string]int{"n": count("again")}) },
+		"boom":  func(context.Context, store.Job) Result { count("boom"); panic("boom") },
+		"err":   func(context.Context, store.Job) Result { count("err"); return Retry(time.Hour, errors.New("down")) },
 	}}
 	for _, k := range []string{"once", "again", "boom", "err", "unknown"} {
 		s.EnqueueJob(ctx, store.Job{Kind: k})
