@@ -26,7 +26,7 @@ type fakeSeerr struct {
 }
 
 func (f *fakeSeerr) Search(context.Context, string) ([]seerr.Result, error) { return f.results, nil }
-func (f *fakeSeerr) TV(_ context.Context, id int) (*seerr.Details, error) { return f.details[id], nil }
+func (f *fakeSeerr) TV(_ context.Context, id int) (*seerr.Details, error)   { return f.details[id], nil }
 func (f *fakeSeerr) Movie(_ context.Context, id int) (*seerr.Details, error) {
 	return f.details[id], nil
 }
@@ -60,7 +60,7 @@ type fakeArr struct {
 }
 
 func (f *fakeArr) SeriesByTvdb(context.Context, int) (*arr.Series, error) { return f.series, nil }
-func (f *fakeArr) MovieByTmdb(context.Context, int) (*arr.Movie, error)  { return f.movie, nil }
+func (f *fakeArr) MovieByTmdb(context.Context, int) (*arr.Movie, error)   { return f.movie, nil }
 func (f *fakeArr) Episodes(context.Context, int, *int) ([]arr.Episode, error) {
 	return f.episodes, nil
 }
@@ -199,7 +199,7 @@ func TestMovieTrace(t *testing.T) {
 func TestRequestAsLinkedUser(t *testing.T) {
 	svc, sr, _, _ := newService()
 	sr.details[73223] = &seerr.Details{Name: "Black Clover", FirstAirDate: "2017-10-03",
-		Seasons:     []seerr.SeasonInfo{{SeasonNumber: 0}, {SeasonNumber: 1}, {SeasonNumber: 2}, {SeasonNumber: 3}},
+		Seasons: []seerr.SeasonInfo{{SeasonNumber: 0}, {SeasonNumber: 1}, {SeasonNumber: 2}, {SeasonNumber: 3}},
 		ExternalIDs: struct {
 			TvdbID int `json:"tvdbId"`
 		}{331753}}
