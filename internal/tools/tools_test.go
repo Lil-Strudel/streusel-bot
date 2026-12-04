@@ -37,12 +37,16 @@ func (f *fakeMedia) Cancel(_ context.Context, r store.Request) error {
 	f.cancelled = append(f.cancelled, r.ID)
 	return nil
 }
-func (f *fakeMedia) BlocklistAndSearch(context.Context, store.Request) (string, error) { return "ok", nil }
-func (f *fakeMedia) SearchAgain(context.Context, store.Request) (string, error)        { return "ok", nil }
+func (f *fakeMedia) BlocklistAndSearch(context.Context, store.Request) (string, error) {
+	return "ok", nil
+}
+func (f *fakeMedia) SearchAgain(context.Context, store.Request) (string, error) { return "ok", nil }
 
 type fakeBooks struct{ find books.FindResult }
 
-func (f *fakeBooks) Find(context.Context, books.FindArgs) (books.FindResult, error) { return f.find, nil }
+func (f *fakeBooks) Find(context.Context, books.FindArgs) (books.FindResult, error) {
+	return f.find, nil
+}
 func (f *fakeBooks) Get(_ context.Context, _ authz.Caller, ids []string, _ books.ContentType, _ string, _ books.Overrides) ([]store.Request, error) {
 	var out []store.Request
 	for _, id := range ids {

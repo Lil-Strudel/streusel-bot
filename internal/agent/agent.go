@@ -1,0 +1,224 @@
+// Package agent is the free-text front end: it lets a model read a message, call the same
+// tools slash commands use, and explain the results. The model decides nothing about
+// permissions or cleanup; the tool layer enforces both.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/Lil-Strudel/streusel-bot/internal/authz"
+	"github.com/Lil-Strudel/streusel-bot/internal/budget"
+	"github.com/Lil-Strudel/streusel-bot/internal/llm"
+	"github.com/Lil-Strudel/streusel-bot/internal/store"
+	"github.com/Lil-Strudel/streusel-bot/internal/tools"
+)
+
+type Agent struct {
+	Provider llm.Provider
+	Price    llm.Price
+	Registry *tools.Registry
+	Store    store.Store
+	Budget   *budget.Budget
+	Log      *slog.Logger
+	Now      func() time.Time
+
+	// MaxSteps caps the tool calls of one turn.
+	MaxSteps int
+	// MaxTokens caps one model answer.
+	MaxTokens int
+	// History is how many earlier messages the model sees.
+	History int
+	// Idle starts a new conversation after this long without a message.
+	Idle time.Duration
+	// Timeout caps a whole turn.
+	Timeout time.Duration
+	Effort  string
+}
+
+type Input struct {
+	Caller    authz.Caller
+	ChannelID string
+	Text      string
+	TraceID   string
+}
+
+type Output struct {
+	Text  string
+	Views []any
+	Stop  string
+	Usage llm.Usage
+}
+
+func (a *Agent) now() time.Time {
+	if a.Now == nil {
+		return time.Now()
+	}
+	return a.Now()
+}
+
+func orDefault[T comparable](v, d T) T {
+	var zero T
+	if v == zero {
+		return d
+	}
+	return v
+}
+
+const maxRepairs = 2
+
+// Turn answers one message.
+func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
+	start := a.now()
+	ctx, cancel := context.WithTimeout(ctx, orDefault(a.Timeout, 90*time.Second))
+	defer cancel()
+
+	conv, err := a.Store.Conversation(ctx, in.Caller.DiscordID, in.ChannelID, a.Provider.Name(), orDefault(a.Idle, 30*time.Minute))
+	if err != nil {
+		return Output{}, err
+	}
+	history, err := a.Store.RecentMessages(ctx, conv.ID, orDefault(a.History, 20))
+	if err != nil {
+		return Output{}, err
+	}
+	history = trimToTurnStart(history)
+
+	turn := []llm.Message{llm.UserText(a.preamble(in.Caller) + in.Text)}
+	defs := a.Registry.Defs(in.Caller.Tier)
+	out := Output{}
+	toolCalls, repairs := 0, 0
+	var cost int64
+
+	finish := func(stop, text string) (Output, error) {
+		out.Stop, out.Text = stop, strings.TrimSpace(text)
+		bg := context.WithoutCancel(ctx)
+		if err := a.Store.AppendMessages(bg, conv.ID, turn); err != nil {
+			a.Log.Error("save conversation", "err", err)
+		}
+		a.Store.RecordTurn(bg, store.Turn{ConversationID: conv.ID, DiscordID: in.Caller.DiscordID, TraceID: in.TraceID,
+			Provider: a.Provider.Name(), Usage: out.Usage, CostMicros: cost, ToolCalls: toolCalls, Stop: stop, Latency: a.now().Sub(start)})
+		a.Budget.Charge(bg, in.Caller, store.Usage{Turns: 1})
+		return out, nil
+	}
+
+	for step := 0; ; step++ {
+		if err := a.Budget.CheckModel(ctx, in.Caller, step == 0); err != nil {
+			var ex *budget.ExhaustedError
+			if errors.As(err, &ex) {
+				if step == 0 {
+					return Output{Text: fmt.Sprintf("Sorry, %s. Slash commands like /request and /status still work.", ex.Error()), Stop: "budget"}, nil
+				}
+				return finish("budget", "I ran out of chat budget for today partway through. Slash commands still work.")
+			}
+			return Output{}, err
+		}
+		resp, err := a.Provider.Complete(ctx, llm.Request{
+			System:    SystemPrompt,
+			Messages:  append(append([]llm.Message{}, history...), turn...),
+			Tools:     defs,
+			MaxTokens: orDefault(a.MaxTokens, 4096),
+			Hints:     llm.Hints{CacheStablePrefix: true, Effort: a.Effort},
+		})
+		if err != nil {
+			if step == 0 {
+				return Output{}, fmt.Errorf("model: %w", err)
+			}
+			return finish("error", "I lost my connection to the model partway through. Check the thread or try /status.")
+		}
+		out.Usage.Add(resp.Usage)
+		c := a.Price.CostMicros(resp.Usage)
+		cost += c
+		a.Budget.Charge(ctx, in.Caller, store.Usage{TokensIn: resp.Usage.InputTokens + resp.Usage.CacheReadTokens + resp.Usage.CacheWriteTokens,
+			TokensOut: resp.Usage.OutputTokens, CostMicros: c})
+		turn = append(turn, resp.Message)
+
+		switch resp.Stop {
+		case llm.StopRefused:
+			return finish("refused", "I can't help with that one.")
+		case llm.StopMaxTokens:
+			return finish("max_tokens", resp.Message.Text()+"\n(cut short)")
+		case llm.StopToolCalls:
+		default:
+			return finish("end", resp.Message.Text())
+		}
+
+		calls := resp.Message.Calls()
+		if len(calls) == 0 {
+			return finish("end", resp.Message.Text())
+		}
+		results := llm.Message{Role: llm.User}
+		for _, call := range calls {
+			toolCalls++
+			content, isErr := "", false
+			if toolCalls > orDefault(a.MaxSteps, 6) {
+				content, isErr = "Tool call limit reached for this message; answer with what you have.", true
+			} else {
+				res, err := a.Registry.Run(ctx, call.Name, tools.Call{Caller: in.Caller, Args: call.Args, Frontend: tools.FromAgent, TraceID: in.TraceID})
+				var ve *tools.ValidationError
+				switch {
+				case err == nil:
+					content = res.Text
+					if res.View != nil {
+						out.Views = append(out.Views, res.View)
+					}
+				case errors.As(err, &ve):
+					repairs++
+					content, isErr = ve.Error(), true
+				default:
+					content, isErr = tools.Explain(err), true
+					if !errors.Is(err, authz.ErrDenied) && !isUserError(err) {
+						a.Log.Error("tool failed", "tool", call.Name, "err", err, "trace_id", in.TraceID)
+					}
+				}
+			}
+			results.Parts = append(results.Parts, llm.Part{Result: &llm.ToolResult{CallID: call.ID, Content: content, IsError: isErr}})
+		}
+		turn = append(turn, results)
+		if repairs > maxRepairs {
+			return finish("invalid_tool_calls", "I couldn't work out how to do that. Try /request or /status instead.")
+		}
+		if toolCalls > orDefault(a.MaxSteps, 6)+1 {
+			return finish("step_limit", "That took more steps than I'm allowed. Try /request or /status instead.")
+		}
+	}
+}
+
+func isUserError(err error) bool {
+	var ue *tools.UserError
+	return errors.As(err, &ue)
+}
+
+// preamble tells the model who is speaking. It goes in the user message, not the system
+// prompt, so the cached prompt prefix is the same for everyone.
+func (a *Agent) preamble(c authz.Caller) string {
+	linked := "linked"
+	if c.SeerrUserID == 0 {
+		linked = "not linked"
+	}
+	return fmt.Sprintf("[context: speaking with %s, tier %s, Seerr account %s, today is %s]\n",
+		strings.NewReplacer("[", "", "]", "", "\n", " ").Replace(c.Name), c.Tier, linked, a.now().Format("Monday 2 January 2006"))
+}
+
+// trimToTurnStart drops leading messages until the history starts at a person's message, so
+// a window never begins inside a tool exchange.
+func trimToTurnStart(msgs []llm.Message) []llm.Message {
+	for i, m := range msgs {
+		if m.Role == llm.User && m.Text() != "" && !hasResults(m) {
+			return msgs[i:]
+		}
+	}
+	return nil
+}
+
+func hasResults(m llm.Message) bool {
+	for _, p := range m.Parts {
+		if p.Result != nil {
+			return true
+		}
+	}
+	return false
+}
