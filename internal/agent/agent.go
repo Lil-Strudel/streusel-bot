@@ -123,9 +123,9 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 			if errors.As(err, &ex) {
 				telemetry.BudgetExhausted.WithLabelValues(in.Caller.Tier.String()).Inc()
 				if step == 0 {
-					return Output{Text: fmt.Sprintf("Sorry, %s. Slash commands like /request and /status still work.", ex.Error()), Stop: "budget"}, nil
+					return Output{Text: fmt.Sprintf("Sorry, %s (｡•́︿•̀｡) Slash commands like /request and /status still work!", ex.Error()), Stop: "budget"}, nil
 				}
-				return finish("budget", "I ran out of chat budget for today partway through. Slash commands still work.")
+				return finish("budget", "Ah, I ran out of chat budget for today partway through (｡•́︿•̀｡) Slash commands still work!")
 			}
 			return Output{}, err
 		}
@@ -149,7 +149,7 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 			if step == 0 {
 				return Output{}, fmt.Errorf("model: %w", err)
 			}
-			return finish("error", "I lost my connection to the model partway through. Check the thread or try /status.")
+			return finish("error", "Eep, I lost my connection to the model partway through! Check the thread or try /status.")
 		}
 		out.Usage.Add(resp.Usage)
 		c := a.Price.CostMicros(resp.Usage)
@@ -166,7 +166,7 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 
 		switch resp.Stop {
 		case llm.StopRefused:
-			return finish("refused", "I can't help with that one.")
+			return finish("refused", "Sorry, I can't help with that one.")
 		case llm.StopMaxTokens:
 			return finish("max_tokens", resp.Message.Text()+"\n(cut short)")
 		case llm.StopToolCalls:
@@ -207,10 +207,10 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 		}
 		turn = append(turn, results)
 		if repairs > maxRepairs {
-			return finish("invalid_tool_calls", "I couldn't work out how to do that. Try /request or /status instead.")
+			return finish("invalid_tool_calls", "Hmm, I couldn't work out how to do that. Try /request or /status instead~")
 		}
 		if toolCalls > orDefault(a.MaxSteps, 6)+1 {
-			return finish("step_limit", "That took more steps than I'm allowed. Try /request or /status instead.")
+			return finish("step_limit", "Uwah, that took more steps than I'm allowed! Try /request or /status instead~")
 		}
 	}
 }
