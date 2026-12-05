@@ -5,6 +5,7 @@ package discord
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -104,7 +105,7 @@ func Card(r store.Request, x CardExtras) []dc.LayoutComponent {
 		lines = append(lines, dc.NewTextDisplay(progress))
 	}
 	c := dc.NewContainer()
-	if r.PosterURL != "" {
+	if fetchable(r.PosterURL) {
 		c.Components = append(c.Components, dc.NewSection(lines...).WithAccessory(dc.NewThumbnail(r.PosterURL)))
 	} else {
 		for _, t := range lines {
@@ -159,6 +160,13 @@ func humanDuration(d time.Duration) string {
 	return fmt.Sprintf("%d days", int(d.Hours()/24))
 }
 
+// fetchable guards thumbnails: Discord rejects the whole message when a media URL isn't an
+// absolute http(s) URL.
+func fetchable(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
 func truncate(s string, n int) string {
 	if r := []rune(s); len(r) > n {
 		return string(r[:n-1]) + "…"
@@ -204,7 +212,7 @@ func ChoiceComponents(c tools.Choice, key string) []dc.LayoutComponent {
 		if o.Description != "" {
 			texts = append(texts, dc.NewTextDisplay("-# "+escape(truncate(o.Description, 200))))
 		}
-		if o.ImageURL != "" {
+		if fetchable(o.ImageURL) {
 			box.Components = append(box.Components, dc.NewSection(texts...).WithAccessory(dc.NewThumbnail(o.ImageURL)))
 		} else {
 			for _, t := range texts {
@@ -277,5 +285,5 @@ func StartedText(s tools.Started) string {
 		}
 		out = append(out, line)
 	}
-	return strings.Join(out, "\n")
+	return "On it~ Follow along in the thread:\n" + strings.Join(out, "\n")
 }

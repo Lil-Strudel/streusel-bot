@@ -70,24 +70,43 @@ func (t *Tracker) Notify(ctx context.Context, r store.Request) {
 		}
 		return
 	}
+	if r.Thread.CardMessageID == "" {
+		if err := t.postCard(ctx, r); err != nil {
+			t.Log.Error("post request card", "request_id", r.ID, "err", err)
+		}
+		return
+	}
 	t.render(ctx, r)
 }
 
+// createThread saves the thread before posting the card, so a card Discord rejects is retried
+// in the same thread on the next change instead of opening another thread.
 func (t *Tracker) createThread(ctx context.Context, r store.Request) error {
 	threadID, err := t.Poster.CreateThread(ctx, t.ChannelID, ThreadName(r))
 	if err != nil {
 		return err
 	}
-	msg, hash := t.cardMessage(ctx, r)
-	msgID, err := t.Poster.Send(ctx, threadID, msg)
+	r, err = t.Store.UpdateRequest(ctx, r.ID, func(x *store.Request) error {
+		x.Thread = store.Thread{ChannelID: t.ChannelID, ThreadID: threadID}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 	if err := t.Poster.AddMember(ctx, threadID, r.RequesterID); err != nil {
 		t.Log.Warn("add requester to thread", "err", err)
 	}
+	return t.postCard(ctx, r)
+}
+
+func (t *Tracker) postCard(ctx context.Context, r store.Request) error {
+	msg, hash := t.cardMessage(ctx, r)
+	msgID, err := t.Poster.Send(ctx, r.Thread.ThreadID, msg)
+	if err != nil {
+		return err
+	}
 	_, err = t.Store.UpdateRequest(ctx, r.ID, func(x *store.Request) error {
-		x.Thread = store.Thread{ChannelID: t.ChannelID, ThreadID: threadID, CardMessageID: msgID, RenderHash: hash, LastEditAt: t.now()}
+		x.Thread.CardMessageID, x.Thread.RenderHash, x.Thread.LastEditAt = msgID, hash, t.now()
 		return nil
 	})
 	return err

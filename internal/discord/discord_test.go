@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -82,11 +83,12 @@ func TestChoiceComponents(t *testing.T) {
 }
 
 type fakePoster struct {
-	mu      sync.Mutex
-	threads int
-	sends   []string
-	edits   int
-	members []string
+	mu        sync.Mutex
+	failSends int
+	threads   int
+	sends     []string
+	edits     int
+	members   []string
 }
 
 func (f *fakePoster) CreateThread(context.Context, string, string) (string, error) {
@@ -98,6 +100,10 @@ func (f *fakePoster) CreateThread(context.Context, string, string) (string, erro
 func (f *fakePoster) Send(_ context.Context, _ string, m dc.MessageCreate) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failSends > 0 {
+		f.failSends--
+		return "", errors.New("400 Invalid Form Body")
+	}
 	f.sends = append(f.sends, m.Content)
 	return "msg" + string(rune('0'+len(f.sends))), nil
 }
@@ -161,5 +167,41 @@ func TestTracker(t *testing.T) {
 	}
 	if pings != 1 {
 		t.Errorf("pings = %d, sends = %v", pings, fp.sends)
+	}
+}
+
+func TestTrackerRetriesARejectedCardInTheSameThread(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewMem()
+	fp := &fakePoster{failSends: 1}
+	tr := &Tracker{Poster: fp, Store: s, ChannelID: "requests", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r := store.Request{Kind: store.Book, RequesterID: "123", Title: "Forgive My Fins", Stage: store.StageSearching}
+	s.CreateRequest(ctx, &r)
+
+	tr.Notify(ctx, r)
+	if got, _ := s.GetRequest(ctx, r.ID); got.Thread.ThreadID != "thread1" || got.Thread.CardMessageID != "" {
+		t.Fatalf("after a rejected card: %+v", got.Thread)
+	}
+	tr.Notify(ctx, r)
+	got, _ := s.GetRequest(ctx, r.ID)
+	if fp.threads != 1 || got.Thread.CardMessageID == "" {
+		t.Fatalf("threads = %d, thread = %+v", fp.threads, got.Thread)
+	}
+}
+
+func TestCardSkipsPostersDiscordCannotFetch(t *testing.T) {
+	r := store.Request{ID: "r3", Kind: store.Book, Title: "Forgive My Fins", Stage: store.StageSearching, PosterURL: "/api/covers/c1?url=aGk="}
+	if out := render(Card(r, CardExtras{})); strings.Contains(out, "/api/covers") || strings.Contains(out, `"type":11`) {
+		t.Errorf("card kept an unfetchable poster: %s", out)
+	}
+}
+
+func TestDirectRepliesHideTheModelText(t *testing.T) {
+	text, views := directReply(tools.Result{Text: "Started:\n- [request:1] Dune <untrusted>x</untrusted>", View: tools.Started{}})
+	if text != "" || len(views) != 1 {
+		t.Errorf("with a view: text=%q views=%v", text, views)
+	}
+	if text, views := directReply(tools.Result{Text: "No ebook found."}); text != "No ebook found." || len(views) != 0 {
+		t.Errorf("without a view: text=%q views=%v", text, views)
 	}
 }

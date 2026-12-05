@@ -233,7 +233,17 @@ func (b *Bot) run(ctx context.Context, c authz.Caller, name string, args json.Ra
 		}
 		return msg
 	}
-	return b.viewMessage(c, res.Text, []any{res.View}, ephemeral)
+	text, views := directReply(res)
+	return b.viewMessage(c, text, views, ephemeral)
+}
+
+// directReply picks what a slash command or button shows: res.Text is written for the model
+// (ids, <untrusted> markers), so people only see it when there is no view.
+func directReply(res tools.Result) (string, []any) {
+	if res.View != nil {
+		return "", []any{res.View}
+	}
+	return res.Text, nil
 }
 
 // viewMessage renders a reply: optional text, then each view.
@@ -257,7 +267,7 @@ func (b *Bot) viewMessage(c authz.Caller, text string, views []any, ephemeral bo
 					v.Requests[i] = r
 				}
 			}
-			comps = append(comps, dc.NewTextDisplay("Started:\n"+StartedText(v)))
+			comps = append(comps, dc.NewTextDisplay(StartedText(v)))
 		case tools.Status:
 			if s := StatusText(v.Lines, now); s != "" {
 				comps = append(comps, dc.NewTextDisplay(s))
