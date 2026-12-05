@@ -24,7 +24,7 @@ func ParseSearchBook(v any) SearchBook {
 		Title:       str(field(v, "title")),
 		Authors:     strs(field(v, "authors")),
 		SeriesName:  str(field(v, "series_name")),
-		CoverURL:    str(field(v, "cover_url")),
+		CoverURL:    PublicCover(str(field(v, "cover_url"))),
 		Description: str(field(v, "description")),
 	}
 	if y := field(v, "publish_year"); y != nil {
