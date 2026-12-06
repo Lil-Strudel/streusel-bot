@@ -558,6 +558,16 @@ func Matches(r Report, title string, authors []string) bool {
 	return titleMatches(r.Title, title) && (len(authors) == 0 || len(r.Authors) == 0 || authorMatches(r.Authors, authors))
 }
 
+// MatchesSwapped reports a file whose title and author fields hold each other, as some
+// conversions write them ("J. R. R. Tolkien" by "The Silmarillion"). The book is right, and
+// Fix puts the fields back.
+func MatchesSwapped(r Report, title string, authors []string) bool {
+	if r.Title == "" || len(r.Authors) == 0 || len(authors) == 0 {
+		return false
+	}
+	return Matches(Report{Title: strings.Join(r.Authors, " "), Authors: []string{r.Title}}, title, authors)
+}
+
 // titleSeparator splits titles such as "The Lord of the Rings 3 - The Return of the King".
 // Only an explicit separator counts, so "Before the Storm" never matches "Storm".
 var titleSeparator = regexp.MustCompile(`\s+[-–—]\s+|:\s+`)

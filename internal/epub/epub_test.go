@@ -297,3 +297,17 @@ func TestMetaJSON(t *testing.T) {
 		t.Errorf("meta = %+v, %v", m, err)
 	}
 }
+
+func TestMatchesSwapped(t *testing.T) {
+	swapped := Report{Title: "J. R. R. Tolkien", Authors: []string{"The Silmarillion Illustrated by Ted Nasmith"}}
+	tolkien := []string{"J.R.R. Tolkien"}
+	if Matches(swapped, "The Silmarillion", tolkien) || !MatchesSwapped(swapped, "The Silmarillion", tolkien) {
+		t.Error("swapped title and author not recognised")
+	}
+	if MatchesSwapped(swapped, "The Hobbit", tolkien) || MatchesSwapped(swapped, "The Silmarillion", []string{"Ted Nasmith"}) {
+		t.Error("a different book passed as swapped")
+	}
+	if MatchesSwapped(swapped, "The Silmarillion", nil) {
+		t.Error("swapped without a wanted author to check")
+	}
+}

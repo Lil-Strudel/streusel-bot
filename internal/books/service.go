@@ -716,7 +716,8 @@ func (s *Service) stepFinish(ctx context.Context, req store.Request, st state) j
 		s.complete(ctx, req, "Downloaded; could not check the file")
 		return jobs.Finish()
 	}
-	if !epub.Matches(report, st.Title, st.Authors) {
+	swapped := !epub.Matches(report, st.Title, st.Authors) && epub.MatchesSwapped(report, st.Title, st.Authors)
+	if !swapped && !epub.Matches(report, st.Title, st.Authors) {
 		msg := fmt.Sprintf("This may be the wrong book: the file says %q by %s. It is at %s.", report.Title, strings.Join(report.Authors, ", "), path)
 		s.update(ctx, req.ID, func(r *store.Request) { r.Stage, r.Detail, r.Progress = store.StageMayBeWrong, msg, nil })
 		if s.AlertAdmin != nil {
@@ -729,11 +730,14 @@ func (s *Service) stepFinish(ctx context.Context, req store.Request, st state) j
 		s.complete(ctx, req, "Downloaded; metadata not fixed: "+short(err.Error()))
 		return jobs.Finish()
 	}
-	cover := s.checkCover(ctx, req, real, st)
+	note := s.checkCover(ctx, req, real, st)
+	if swapped {
+		note = "; its title and author were swapped" + note
+	}
 	if s.Kavita != nil {
 		s.Kavita.Trigger()
 	}
-	s.complete(ctx, req, "Downloaded; metadata fixed"+cover)
+	s.complete(ctx, req, "Downloaded; metadata fixed"+note)
 	return jobs.Finish()
 }
 

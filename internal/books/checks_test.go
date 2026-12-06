@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Lil-Strudel/streusel-bot/internal/clients/shelfmark"
 	"github.com/Lil-Strudel/streusel-bot/internal/epub"
 	"github.com/Lil-Strudel/streusel-bot/internal/store"
 )
@@ -171,5 +172,37 @@ func TestCheckCover(t *testing.T) {
 	}
 	if c, _, _ := epub.ReadCover(path); coverProblem(c.Data) != "" || h.sm.coverURLs[0] != "/api/covers/hc_1?url=aGk=" {
 		t.Errorf("cover = %s, fetched %v", c.Name, h.sm.coverURLs)
+	}
+}
+
+func TestFinishRepairsSwappedTitleAndAuthor(t *testing.T) {
+	sm := hailMary()
+	h := newHarness(t, sm)
+	path := filepath.Join(h.root, "Andy Weir", "Project Hail Mary (2021)", "Project Hail Mary.epub")
+	sm.cover = testJPEG(t, 600, 900)
+	sm.inspect = func(map[string]any) map[string]any {
+		return map[string]any{"inspected": true, "files": []any{map[string]any{"path": "Project Hail Mary.epub"}}, "plan": map[string]any{"is_pack": false}}
+	}
+	ctx := context.Background()
+	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
+	reqs, err := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	if err != nil || len(reqs) != 1 {
+		t.Fatalf("get = %+v, %v", reqs, err)
+	}
+	writeEpub(t, path, "Andy Weir", "Project Hail Mary: A Novel")
+	sm.statuses = []shelfmark.Status{
+		{},
+		{"complete": {"$LAST": {Title: "Project Hail Mary", Progress: 100, DownloadPath: path}}},
+	}
+	h.run()
+
+	r := h.request(reqs[0].ID)
+	if r.Stage != store.StageAvailable || !strings.Contains(r.Detail, "title and author were swapped") || len(h.alerts) != 0 {
+		t.Fatalf("request = %s %q, alerts = %v", r.Stage, r.Detail, h.alerts)
+	}
+	opf, _ := epub.ReadOPF(path)
+	rep, _ := epub.ReportOf(opf)
+	if rep.Title != "Project Hail Mary" || len(rep.Authors) != 1 || rep.Authors[0] != "Andy Weir" {
+		t.Errorf("not repaired: %q by %v", rep.Title, rep.Authors)
 	}
 }
