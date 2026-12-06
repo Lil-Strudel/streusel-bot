@@ -16,13 +16,13 @@ repo under `docs/src/operations/streusel.md`. The design is in [docs/plan.md](do
 ## How it works
 
 - **One tool layer, two front ends.** Slash commands, buttons and select menus call the tools
-  directly. Messages that mention Streusel, and DMs, go to a model that calls the same tools.
+  directly. Mentions, DMs and messages in her threads go to a model that calls the same tools.
   Each tool validates its input, checks the caller's tier and returns short text for the model
   and a view for Discord.
 - **Conversations live in threads.** A mention opens a thread on the message. Streusel asks
   what she needs to know ("ebooks or audiobooks?"), then works through every part of the
-  request. Anyone can join in by mentioning her, and acts as themselves; messages without a
-  mention never reach the model. Cards for requests started there post in the thread, button
+  request. Inside her threads she answers every message, so anyone can join in without a
+  mention and acts as themselves; outside them, only mentions and DMs reach the model. Cards for requests started there post in the thread, button
   presses are passed to her on the next mention, and once every request is done she signs off
   and archives the thread. Posting again reopens it with its history.
 - **Permissions in code.** The admin is one Discord user ID; household and friend are server

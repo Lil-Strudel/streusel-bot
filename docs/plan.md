@@ -463,9 +463,9 @@ the media docs and the apps' public API shapes, but none of it has run against t
 
 Free text went from one-shot replies to conversations:
 
-- **Mentions only.** Streusel reads messages that mention her, and DMs. Nothing else reaches
-  the model, including unmentioned replies in her own threads; her questions remind people to
-  @ her. The `#ask` channel is gone.
+- **Mentions start conversations.** Outside her threads Streusel reads only messages that
+  mention her, and DMs. Inside a chat thread she reads every message, and stays quiet (the
+  model answers `[no reply]`) when people are talking to each other. The `#ask` channel is gone.
 - **Chat threads.** A mention outside her threads opens a thread on the message
   (`chat_threads`, auto-archive after a day). The thread has one conversation shared by
   everyone in it, with no idle reset; each speaker acts with their own tier and Seerr account.

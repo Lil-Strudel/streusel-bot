@@ -252,3 +252,16 @@ func TestStartedRequestsDropPickCards(t *testing.T) {
 		t.Fatalf("views = %#v", out.Views)
 	}
 }
+
+func TestNoReplyStaysQuietAndKeepsHistory(t *testing.T) {
+	p := fake.New(fake.Say(NoReply), fake.Say("Audiobooks it is~"))
+	a, _, _ := newAgent(p)
+	out, err := a.Turn(context.Background(), Input{Caller: inThread(friend, "th"), ChannelID: "th", Text: "lol nice"})
+	if err != nil || out.Text != "" {
+		t.Fatalf("out = %+v, err = %v", out, err)
+	}
+	a.Turn(context.Background(), Input{Caller: inThread(friend, "th"), ChannelID: "th", Text: "audiobooks please"})
+	if msgs := p.Requests[1].Messages; len(msgs) != 3 || msgs[1].Text() != NoReply {
+		t.Fatalf("history = %+v", msgs)
+	}
+}

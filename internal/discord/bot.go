@@ -638,8 +638,8 @@ func (b *Bot) AlertAdmin(ctx context.Context, text string) {
 	}
 }
 
-// onMessage hands messages that mention Streusel, and DMs, to the agent. Everything else is
-// ignored, so chatter never costs a model call.
+// onMessage hands the agent DMs, mentions, and every message in one of Streusel's chat
+// threads. Other messages never cost a model call.
 func (b *Bot) onMessage(e *events.MessageCreate) {
 	m := e.Message
 	if m.Author.Bot || m.Author.System || b.client == nil {
@@ -647,14 +647,25 @@ func (b *Bot) onMessage(e *events.MessageCreate) {
 	}
 	self := b.client.ApplicationID
 	isDM := m.GuildID == nil
-	if !isDM && (!mentions(m, self) || m.GuildID.String() != b.Config.GuildID) {
+	if !isDM && m.GuildID.String() != b.Config.GuildID {
 		return
 	}
 	text := strings.TrimSpace(strings.NewReplacer("<@"+self.String()+">", "", "<@!"+self.String()+">", "").Replace(m.Content))
 	if text == "" {
 		return
 	}
-	go b.answer(m, text, isDM)
+	addressed := isDM || mentions(m, self)
+	go func() {
+		if !addressed && !b.isChatThread(m.ChannelID) {
+			return
+		}
+		b.answer(m, text, isDM)
+	}()
+}
+
+func (b *Bot) isChatThread(channel snowflake.ID) bool {
+	_, err := b.Store.ChatThread(context.Background(), channel.String())
+	return err == nil
 }
 
 func mentions(m dc.Message, id snowflake.ID) bool {
@@ -727,6 +738,9 @@ func (b *Bot) answer(m dc.Message, text string, isDM bool) {
 	if err != nil {
 		b.Log.Error("agent turn", "err", err, "trace_id", telemetry.TraceID(ctx))
 		reply(dc.MessageCreate{Content: "I can't reach my model right now. Slash commands like /request and /status still work."})
+		return
+	}
+	if out.Text == "" && len(out.Views) == 0 {
 		return
 	}
 	reply(b.viewMessage(c, out.Text, out.Views, false))

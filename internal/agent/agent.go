@@ -75,6 +75,11 @@ func orDefault[T comparable](v, d T) T {
 
 const maxRepairs = 2
 
+// NoReply is what the model says to stay quiet in a thread. A real word keeps the saved
+// assistant turn non-empty, which providers require when the history is replayed.
+const NoReply = "[no reply]"
+
+
 // Turn answers one message.
 func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 	start := a.now()
@@ -120,6 +125,9 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 
 	finish := func(stop, text string) (Output, error) {
 		out.Stop, out.Text = stop, strings.TrimSpace(text)
+		if out.Text == NoReply {
+			out.Text = ""
+		}
 		out.Views = dropSuperseded(out.Views)
 		saved = true
 		telemetry.AgentTurns.WithLabelValues(a.Provider.Name(), stop).Inc()
