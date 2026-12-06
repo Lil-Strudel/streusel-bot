@@ -79,7 +79,6 @@ const maxRepairs = 2
 // assistant turn non-empty, which providers require when the history is replayed.
 const NoReply = "[no reply]"
 
-
 // Turn answers one message.
 func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 	start := a.now()
