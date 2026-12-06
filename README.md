@@ -16,9 +16,15 @@ repo under `docs/src/operations/streusel.md`. The design is in [docs/plan.md](do
 ## How it works
 
 - **One tool layer, two front ends.** Slash commands, buttons and select menus call the tools
-  directly. Free text (mentions, DMs, `#ask`) goes to a model that calls the same tools. Each
-  tool validates its input, checks the caller's tier and returns short text for the model and
-  a view for Discord.
+  directly. Messages that mention Streusel, and DMs, go to a model that calls the same tools.
+  Each tool validates its input, checks the caller's tier and returns short text for the model
+  and a view for Discord.
+- **Conversations live in threads.** A mention opens a thread on the message. Streusel asks
+  what she needs to know ("ebooks or audiobooks?"), then works through every part of the
+  request. Anyone can join in by mentioning her, and acts as themselves; messages without a
+  mention never reach the model. Cards for requests started there post in the thread, button
+  presses are passed to her on the next mention, and once every request is done she signs off
+  and archives the thread. Posting again reopens it with its history.
 - **Permissions in code.** The admin is one Discord user ID; household and friend are server
   roles. The model is only offered the tools a caller may use, and the registry checks again
   on every call. Admin actions only issue a Confirm button bound to the admin's own account.
@@ -46,7 +52,7 @@ All settings come from the environment.
 | Variable | Default | |
 | --- | --- | --- |
 | `DISCORD_TOKEN`, `DISCORD_GUILD_ID`, `DISCORD_ADMIN_ID`, `DISCORD_REQUESTS_CHANNEL_ID` | — | Required |
-| `DISCORD_ASK_CHANNEL_ID`, `DISCORD_HOUSEHOLD_ROLE_ID`, `DISCORD_FRIEND_ROLE_ID` | — | Free-text channel and the two tier roles |
+| `DISCORD_HOUSEHOLD_ROLE_ID`, `DISCORD_FRIEND_ROLE_ID` | — | The two tier roles |
 | `LLM_PROVIDER` | `anthropic` | `anthropic`, `openai` (any compatible server) or `fake` |
 | `LLM_MODEL` | `claude-opus-5-5` | |
 | `ANTHROPIC_API_KEY` | — | For `anthropic` |
@@ -54,6 +60,7 @@ All settings come from the environment.
 | `LLM_EFFORT` | `low` | Effort hint, where the provider has one |
 | `LLM_TEXT_TOOL_CALLS` | `false` | Accept tool calls a model writes as JSON text |
 | `LLM_FALLBACKS` | `true` | Anthropic server-side fallback on refusals |
+| `AGENT_MAX_STEPS`, `AGENT_TIMEOUT_SECONDS` | `20`, `300` | Tool calls and time allowed for one reply |
 | `LLM_PRICE_INPUT`, `_OUTPUT`, `_CACHE_READ`, `_CACHE_WRITE` | Opus 5.5's, or 0 for `openai` | Dollars per million tokens, for budgets |
 | `DATABASE_URL` | — | Postgres; required unless `BACKENDS=fake` |
 | `BACKENDS` | `real` | `fake` serves a built-in catalogue instead of the media apps |

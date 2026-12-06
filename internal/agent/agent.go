@@ -78,7 +78,7 @@ const maxRepairs = 2
 // Turn answers one message.
 func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 	start := a.now()
-	ctx, cancel := context.WithTimeout(ctx, orDefault(a.Timeout, 90*time.Second))
+	ctx, cancel := context.WithTimeout(ctx, orDefault(a.Timeout, 5*time.Minute))
 	defer cancel()
 	ctx, span := telemetry.Tracer.Start(ctx, "agent.turn", trace.WithAttributes(
 		attribute.String("gen_ai.system", a.Provider.Name()), attribute.String("streusel.tier", in.Caller.Tier.String())))
@@ -87,17 +87,32 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 		in.TraceID = telemetry.TraceID(ctx)
 	}
 
-	conv, err := a.Store.Conversation(ctx, in.Caller.DiscordID, in.ChannelID, a.Provider.Name(), orDefault(a.Idle, 30*time.Minute))
+	conv, err := a.conversation(ctx, in)
 	if err != nil {
 		return Output{}, err
 	}
-	history, err := a.Store.RecentMessages(ctx, conv.ID, orDefault(a.History, 20))
+	var events []string
+	if in.Caller.ThreadID != "" {
+		if events, err = a.Store.TakeThreadEvents(ctx, in.Caller.ThreadID); err != nil {
+			return Output{}, err
+		}
+	}
+	// A turn that ends before anything is saved puts the events back for the next one.
+	saved := false
+	defer func() {
+		if !saved {
+			for _, e := range events {
+				a.Store.AddThreadEvent(context.WithoutCancel(ctx), in.Caller.ThreadID, e)
+			}
+		}
+	}()
+	history, err := a.Store.RecentMessages(ctx, conv.ID, orDefault(a.History, 80))
 	if err != nil {
 		return Output{}, err
 	}
 	history = trimToTurnStart(history)
 
-	turn := []llm.Message{llm.UserText(a.preamble(in.Caller) + in.Text)}
+	turn := []llm.Message{llm.UserText(a.preamble(in.Caller) + eventLines(events) + in.Text)}
 	defs := a.Registry.Defs(in.Caller.Tier)
 	out := Output{}
 	toolCalls, repairs := 0, 0
@@ -105,6 +120,8 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 
 	finish := func(stop, text string) (Output, error) {
 		out.Stop, out.Text = stop, strings.TrimSpace(text)
+		out.Views = dropSuperseded(out.Views)
+		saved = true
 		telemetry.AgentTurns.WithLabelValues(a.Provider.Name(), stop).Inc()
 		span.SetAttributes(attribute.String("streusel.stop", stop), attribute.Int("streusel.tool_calls", toolCalls))
 		bg := context.WithoutCancel(ctx)
@@ -182,7 +199,7 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 		for _, call := range calls {
 			toolCalls++
 			content, isErr := "", false
-			if toolCalls > orDefault(a.MaxSteps, 6) {
+			if toolCalls > orDefault(a.MaxSteps, 20) {
 				content, isErr = "Tool call limit reached for this message; answer with what you have.", true
 			} else {
 				res, err := a.Registry.Run(ctx, call.Name, tools.Call{Caller: in.Caller, Args: call.Args, Frontend: tools.FromAgent, TraceID: in.TraceID})
@@ -209,10 +226,50 @@ func (a *Agent) Turn(ctx context.Context, in Input) (Output, error) {
 		if repairs > maxRepairs {
 			return finish("invalid_tool_calls", "Hmm, I couldn't work out how to do that. Try /request or /status instead~")
 		}
-		if toolCalls > orDefault(a.MaxSteps, 6)+1 {
+		if toolCalls > orDefault(a.MaxSteps, 20)+1 {
 			return finish("step_limit", "Uwah, that took more steps than I'm allowed! Try /request or /status instead~")
 		}
 	}
+}
+
+// conversation is the thread's shared conversation in a chat thread, and otherwise the
+// caller's own conversation in the channel.
+func (a *Agent) conversation(ctx context.Context, in Input) (store.Conversation, error) {
+	if in.Caller.ThreadID != "" {
+		return a.Store.ThreadConversation(ctx, in.Caller.ThreadID, in.Caller.DiscordID, a.Provider.Name())
+	}
+	return a.Store.Conversation(ctx, in.Caller.DiscordID, in.ChannelID, a.Provider.Name(), orDefault(a.Idle, 30*time.Minute))
+}
+
+func eventLines(events []string) string {
+	var b strings.Builder
+	for _, e := range events {
+		b.WriteString("[since your last reply: " + strings.NewReplacer("\n", " ").Replace(e) + "]\n")
+	}
+	return b.String()
+}
+
+// dropSuperseded removes pick-one cards once the same turn has started requests: the model
+// already picked, so the cards would only invite a second, duplicate request.
+func dropSuperseded(views []any) []any {
+	started := false
+	for _, v := range views {
+		if _, ok := v.(tools.Started); ok {
+			started = true
+		}
+	}
+	if !started {
+		return views
+	}
+	var out []any
+	for _, v := range views {
+		switch v.(type) {
+		case tools.Choice, tools.Series:
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func isUserError(err error) bool {

@@ -1,0 +1,9 @@
+category: multi-step
+caller: {tier: household, linked: true}
+thread: true
+turns:
+  - user: Get me the epub of Project Hail Mary, and I also want to watch The Matrix
+    expect:
+      calls:
+        - {tool: get_book, args: {book_ids: "101", format: ebook}}
+        - {tool: request_media, args: {tmdb_id: 603, kind: movie}}

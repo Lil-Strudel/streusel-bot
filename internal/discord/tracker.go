@@ -22,6 +22,7 @@ type Poster interface {
 	Send(ctx context.Context, channelID string, msg dc.MessageCreate) (string, error)
 	Edit(ctx context.Context, channelID, messageID string, msg dc.MessageUpdate) error
 	AddMember(ctx context.Context, threadID, userID string) error
+	Archive(ctx context.Context, threadID string) error
 }
 
 // Tracker keeps each request's thread card current. Services call Notify after every change;
@@ -34,10 +35,13 @@ type Tracker struct {
 	Log       *slog.Logger
 	MinEdit   time.Duration
 	Now       func() time.Time
+	// Busy reports an agent turn running in a chat thread; the thread is not closed under it.
+	Busy func(threadID string) bool
 
-	locks   sync.Map
-	mu      sync.Mutex
-	pending map[string]*time.Timer
+	locks    sync.Map
+	mu       sync.Mutex
+	pending  map[string]*time.Timer
+	deferred map[string]bool
 }
 
 func (t *Tracker) now() time.Time {
@@ -190,4 +194,60 @@ func (t *Tracker) ping(ctx context.Context, r store.Request) {
 		return
 	}
 	t.Store.UpdateRequest(ctx, r.ID, func(x *store.Request) error { x.Notified = true; return nil })
+	t.CloseIfDone(ctx, r.Thread.ThreadID)
+}
+
+const signOff = "All done~ enjoy every minute of it! (ﾉ◕ヮ◕)ﾉ*:･ﾟ✧ I'm closing this thread, but mention me anytime if you need more!"
+
+// CloseIfDone archives a chat thread once every request started in it is done and its
+// requester pinged. If a turn is running there, closing waits for ThreadIdle.
+func (t *Tracker) CloseIfDone(ctx context.Context, threadID string) {
+	if threadID == "" {
+		return
+	}
+	unlock := t.lock("thread:" + threadID)
+	defer unlock()
+	th, err := t.Store.ChatThread(ctx, threadID)
+	if err != nil || th.ClosedAt != nil {
+		return
+	}
+	rs, err := t.Store.ThreadRequests(ctx, threadID)
+	if err != nil || len(rs) == 0 {
+		return
+	}
+	for _, r := range rs {
+		if !r.Stage.Done() || !r.Notified {
+			return
+		}
+	}
+	if t.Busy != nil && t.Busy(threadID) {
+		t.mu.Lock()
+		if t.deferred == nil {
+			t.deferred = map[string]bool{}
+		}
+		t.deferred[threadID] = true
+		t.mu.Unlock()
+		return
+	}
+	if _, err := t.Poster.Send(ctx, threadID, dc.MessageCreate{Content: signOff, AllowedMentions: &dc.AllowedMentions{}}); err != nil {
+		t.Log.Warn("sign off chat thread", "thread_id", threadID, "err", err)
+	}
+	if err := t.Store.SetChatThreadClosed(ctx, threadID, true); err != nil {
+		t.Log.Error("close chat thread", "thread_id", threadID, "err", err)
+		return
+	}
+	if err := t.Poster.Archive(ctx, threadID); err != nil {
+		t.Log.Warn("archive chat thread", "thread_id", threadID, "err", err)
+	}
+}
+
+// ThreadIdle closes a chat thread whose last request finished while a turn was running.
+func (t *Tracker) ThreadIdle(ctx context.Context, threadID string) {
+	t.mu.Lock()
+	deferred := t.deferred[threadID]
+	delete(t.deferred, threadID)
+	t.mu.Unlock()
+	if deferred {
+		t.CloseIfDone(ctx, threadID)
+	}
 }

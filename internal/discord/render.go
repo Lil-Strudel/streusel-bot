@@ -6,6 +6,7 @@ package discord
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -185,6 +186,17 @@ func ThreadName(r store.Request) string {
 	return truncate(name, 95)
 }
 
+var discordRef = regexp.MustCompile(`<[@#][!&]?\d+>`)
+
+// ChatThreadName names a conversation thread after the message that opened it.
+func ChatThreadName(text string) string {
+	name := strings.Join(strings.Fields(discordRef.ReplaceAllString(text, "")), " ")
+	if name == "" {
+		return "Chat with Streusel"
+	}
+	return truncate(name, 50)
+}
+
 // ChoiceComponents renders options as poster cards with a button each, or as a select menu
 // when there are too many for cards.
 func ChoiceComponents(c tools.Choice, key string) []dc.LayoutComponent {
@@ -275,15 +287,21 @@ func StatusText(lines []tools.StatusLine, now time.Time) string {
 	return strings.Join(out, "\n")
 }
 
-// StartedText links each new request's thread.
-func StartedText(s tools.Started) string {
+// StartedText links each new request's thread. Requests whose card is in the thread being
+// written to (here) need no link.
+func StartedText(s tools.Started, here string) string {
 	var out []string
+	linked := false
 	for _, r := range s.Requests {
 		line := "• " + escape(truncate(r.Title, 80))
-		if r.Thread.ThreadID != "" {
+		if r.Thread.ThreadID != "" && r.Thread.ThreadID != here {
 			line += " → <#" + r.Thread.ThreadID + ">"
+			linked = true
 		}
 		out = append(out, line)
+	}
+	if !linked {
+		return "On it~ Their cards in this thread will keep you posted:\n" + strings.Join(out, "\n")
 	}
 	return "On it~ Follow along in the thread:\n" + strings.Join(out, "\n")
 }

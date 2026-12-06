@@ -51,7 +51,6 @@ type Config struct {
 	Token             string
 	GuildID           string
 	RequestsChannelID string
-	AskChannelID      string
 	AdminID           string
 }
 
@@ -72,6 +71,7 @@ type Bot struct {
 
 	client  *dbot.Client
 	choices choiceStore
+	turns   turnLocks
 	up      bool
 	upMu    sync.Mutex
 }
@@ -99,7 +99,7 @@ func (b *Bot) Open(ctx context.Context) error {
 
 	client, err := disgo.New(b.Config.Token,
 		dbot.WithGatewayConfigOpts(gateway.WithIntents(
-			gateway.IntentGuilds, gateway.IntentGuildMessages, gateway.IntentDirectMessages, gateway.IntentMessageContent)),
+			gateway.IntentGuilds, gateway.IntentGuildMessages, gateway.IntentDirectMessages)),
 		dbot.WithEventListeners(r),
 		dbot.WithEventListenerFunc(b.onMessage),
 		dbot.WithEventListenerFunc(func(*events.Ready) { b.setUp(true); telemetry.GatewayUp.Set(1) }),
@@ -183,9 +183,9 @@ func (b *Bot) recoverer(next handler.Handler) handler.Handler {
 	}
 }
 
-// caller resolves who is behind an interaction. Server interactions carry the member's
-// roles; DMs fall back to fetching them.
-func (b *Bot) caller(ctx context.Context, user dc.User, member *dc.ResolvedMember) (authz.Caller, error) {
+// caller resolves who is behind an interaction and whether it came from one of Streusel's
+// chat threads. Server interactions carry the member's roles; DMs fall back to fetching them.
+func (b *Bot) caller(ctx context.Context, user dc.User, member *dc.ResolvedMember, channelID string) (authz.Caller, error) {
 	var roles []string
 	if member != nil {
 		roles = []string{}
@@ -201,7 +201,19 @@ func (b *Bot) caller(ctx context.Context, user dc.User, member *dc.ResolvedMembe
 	if u, err := b.Store.GetUser(ctx, c.DiscordID); err == nil {
 		c.SeerrUserID = u.SeerrUserID
 	}
+	if channelID != "" {
+		if t, err := b.Store.ChatThread(ctx, channelID); err == nil {
+			c.ThreadID, c.ThreadParentID = t.ThreadID, t.ChannelID
+		}
+	}
 	return c, nil
+}
+
+func channelOf(ch dc.InteractionChannel) string {
+	if ch.MessageChannel == nil {
+		return ""
+	}
+	return ch.ID().String()
 }
 
 func ephemeralText(s string) dc.MessageCreate {
@@ -212,8 +224,14 @@ const noAccess = "You don't have a Streusel role in this server yet. Ask the adm
 
 // run calls a tool directly, with no model, and answers with its view.
 func (b *Bot) run(ctx context.Context, c authz.Caller, name string, args json.RawMessage, ephemeral bool) dc.MessageCreate {
+	msg, _ := b.runTool(ctx, c, name, args, ephemeral)
+	return msg
+}
+
+// runTool is run that also returns what the model would have read, for thread events.
+func (b *Bot) runTool(ctx context.Context, c authz.Caller, name string, args json.RawMessage, ephemeral bool) (dc.MessageCreate, string) {
 	if err := b.Budget.AllowCommand(c); err != nil {
-		return ephemeralText(err.Error())
+		return ephemeralText(err.Error()), err.Error()
 	}
 	ctx, span := telemetry.Tracer.Start(ctx, "discord.interaction")
 	defer span.End()
@@ -231,10 +249,10 @@ func (b *Bot) run(ctx context.Context, c authz.Caller, name string, args json.Ra
 			key := b.choices.put([]tools.Option{{Label: "ask", Tool: name, Args: args}}, c.DiscordID)
 			msg.Components = []dc.LayoutComponent{dc.NewActionRow(dc.NewSecondaryButton("Ask admin", "/askadmin/"+key))}
 		}
-		return msg
+		return msg, tools.Explain(err)
 	}
 	text, views := directReply(res)
-	return b.viewMessage(c, text, views, ephemeral)
+	return b.viewMessage(c, text, views, ephemeral), res.Text
 }
 
 // directReply picks what a slash command or button shows: res.Text is written for the model
@@ -267,7 +285,7 @@ func (b *Bot) viewMessage(c authz.Caller, text string, views []any, ephemeral bo
 					v.Requests[i] = r
 				}
 			}
-			comps = append(comps, dc.NewTextDisplay(StartedText(v)))
+			comps = append(comps, dc.NewTextDisplay(StartedText(v, c.ThreadID)))
 		case tools.Status:
 			if s := StatusText(v.Lines, now); s != "" {
 				comps = append(comps, dc.NewTextDisplay(s))
@@ -289,7 +307,7 @@ func (b *Bot) viewMessage(c authz.Caller, text string, views []any, ephemeral bo
 
 func (b *Bot) onRequest(data dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	ctx := e.Ctx
-	c, _ := b.caller(ctx, e.User(), e.Member())
+	c, _ := b.caller(ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	if c.Tier == authz.None {
 		return e.CreateMessage(ephemeralText(noAccess))
 	}
@@ -343,7 +361,7 @@ func (b *Bot) onRequestAutocomplete(e *handler.AutocompleteEvent) error {
 	if len(q) < 2 {
 		return e.AutocompleteResult(nil)
 	}
-	c, _ := b.caller(ctx, e.User(), e.Member())
+	c, _ := b.caller(ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	if c.Tier == authz.None {
 		return e.AutocompleteResult(nil)
 	}
@@ -384,7 +402,7 @@ func (b *Bot) onRequestAutocomplete(e *handler.AutocompleteEvent) error {
 }
 
 func (b *Bot) onStatus(data dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	if c.Tier == authz.None {
 		return e.CreateMessage(ephemeralText(noAccess))
 	}
@@ -453,7 +471,7 @@ func (b *Bot) onLink(_ dc.SlashCommandInteractionData, e *handler.CommandEvent) 
 }
 
 func (b *Bot) onAdminLink(data dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	if c.Tier != authz.Admin {
 		return e.CreateMessage(ephemeralText("Only the admin can do that."))
 	}
@@ -470,11 +488,11 @@ func (b *Bot) onForget(_ dc.SlashCommandInteractionData, e *handler.CommandEvent
 	if err := b.Store.ForgetUser(e.Ctx, e.User().ID.String()); err != nil {
 		return err
 	}
-	return e.CreateMessage(ephemeralText("Deleted your chat history with me. Your requests and their threads stay."))
+	return e.CreateMessage(ephemeralText("Deleted your chat history with me, including the conversations in threads you started. Your requests and their cards stay."))
 }
 
 func (b *Bot) onBudget(_ dc.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	l := b.Budget.Limits(c.Tier)
 	u, err := b.Store.GetUsage(e.Ctx, c.DiscordID, time.Now())
 	if err != nil {
@@ -518,12 +536,18 @@ func (b *Bot) pick(e *handler.ComponentEvent, key string, n int) error {
 	if owner != e.User().ID.String() {
 		return e.CreateMessage(ephemeralText("That choice belongs to someone else. Ask for it yourself."))
 	}
-	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	if err := e.DeferUpdateMessage(); err != nil {
 		return err
 	}
 	o := opts[n]
-	msg := b.run(e.Ctx, c, o.Tool, o.Args, false)
+	msg, result := b.runTool(e.Ctx, c, o.Tool, o.Args, false)
+	if c.ThreadID != "" {
+		event := fmt.Sprintf("%s pressed %s on a card. Result: %s", c.Name, tools.Untrusted(o.Label), result)
+		if err := b.Store.AddThreadEvent(e.Ctx, c.ThreadID, event); err != nil {
+			b.Log.Error("record thread event", "err", err)
+		}
+	}
 	_, err := e.UpdateInteractionResponse(updateFrom(msg))
 	return err
 }
@@ -558,7 +582,7 @@ func (b *Bot) onDismiss(_ dc.ButtonInteractionData, e *handler.ComponentEvent) e
 }
 
 func (b *Bot) onRelease(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
-	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	idx, _ := strconv.Atoi(e.Vars["index"])
 	if err := b.Books.PickRelease(e.Ctx, c, e.Vars["request"], idx); err != nil {
 		return e.CreateMessage(ephemeralText(tools.Explain(err)))
@@ -567,7 +591,7 @@ func (b *Bot) onRelease(_ dc.ButtonInteractionData, e *handler.ComponentEvent) e
 }
 
 func (b *Bot) onRequestStatus(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
-	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	if c.Tier == authz.None {
 		return e.CreateMessage(ephemeralText(noAccess))
 	}
@@ -583,7 +607,7 @@ func (b *Bot) onRequestStatus(_ dc.ButtonInteractionData, e *handler.ComponentEv
 }
 
 func (b *Bot) onCancel(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
-	c, _ := b.caller(e.Ctx, e.User(), e.Member())
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	msg := b.run(e.Ctx, c, "admin_action", mustJSON(map[string]string{"action": "cancel", "request_id": e.Vars["request"]}), true)
 	return e.CreateMessage(msg)
 }
@@ -614,25 +638,16 @@ func (b *Bot) AlertAdmin(ctx context.Context, text string) {
 	}
 }
 
-// onMessage hands free text to the agent: DMs, mentions, and anything in the ask channel.
+// onMessage hands messages that mention Streusel, and DMs, to the agent. Everything else is
+// ignored, so chatter never costs a model call.
 func (b *Bot) onMessage(e *events.MessageCreate) {
 	m := e.Message
 	if m.Author.Bot || m.Author.System || b.client == nil {
 		return
 	}
 	self := b.client.ApplicationID
-	mentioned := false
-	for _, u := range m.Mentions {
-		if u.ID == self {
-			mentioned = true
-		}
-	}
 	isDM := m.GuildID == nil
-	inAsk := b.Config.AskChannelID != "" && m.ChannelID.String() == b.Config.AskChannelID
-	if !isDM && !mentioned && !inAsk {
-		return
-	}
-	if !isDM && m.GuildID.String() != b.Config.GuildID {
+	if !isDM && (!mentions(m, self) || m.GuildID.String() != b.Config.GuildID) {
 		return
 	}
 	text := strings.TrimSpace(strings.NewReplacer("<@"+self.String()+">", "", "<@!"+self.String()+">", "").Replace(m.Content))
@@ -642,14 +657,25 @@ func (b *Bot) onMessage(e *events.MessageCreate) {
 	go b.answer(m, text, isDM)
 }
 
+func mentions(m dc.Message, id snowflake.ID) bool {
+	for _, u := range m.Mentions {
+		if u.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// answer runs one agent turn. A mention outside her threads opens a thread on the message, so
+// the conversation and the cards of anything it starts stay together.
 func (b *Bot) answer(m dc.Message, text string, isDM bool) {
 	ctx := context.Background()
 	var member *dc.ResolvedMember
 	if m.Member != nil {
 		member = &dc.ResolvedMember{Member: *m.Member}
 	}
-	c, _ := b.caller(ctx, m.Author, member)
-	reply := func(msg dc.MessageCreate) {
+	c, _ := b.caller(ctx, m.Author, member, m.ChannelID.String())
+	inPlace := func(msg dc.MessageCreate) {
 		msg.MessageReference = &dc.MessageReference{MessageID: &m.ID, ChannelID: &m.ChannelID}
 		if _, err := b.client.Rest.CreateMessage(m.ChannelID, msg); err != nil {
 			b.Log.Error("reply", "err", err)
@@ -657,26 +683,133 @@ func (b *Bot) answer(m dc.Message, text string, isDM bool) {
 	}
 	if c.Tier == authz.None {
 		if isDM {
-			reply(dc.MessageCreate{Content: noAccess})
+			inPlace(dc.MessageCreate{Content: noAccess})
 		}
 		return
 	}
 	done, err := b.Budget.StartChat(c)
 	if err != nil {
-		reply(dc.MessageCreate{Content: err.Error()})
+		inPlace(dc.MessageCreate{Content: err.Error()})
 		return
 	}
 	defer done()
-	b.client.Rest.SendTyping(m.ChannelID)
+
+	reply := inPlace
+	switch {
+	case c.ThreadID != "":
+		reply = b.sender(mustID(c.ThreadID))
+		if err := b.Store.SetChatThreadClosed(ctx, c.ThreadID, false); err != nil {
+			b.Log.Warn("reopen chat thread", "err", err)
+		}
+	case !isDM:
+		if id, err := b.openThread(ctx, m, text); err != nil {
+			b.Log.Warn("open chat thread; replying in place", "err", err)
+		} else {
+			c.ThreadID, c.ThreadParentID = id.String(), m.ChannelID.String()
+			reply = b.sender(id)
+		}
+	}
+	where := m.ChannelID
+	if c.ThreadID != "" {
+		where = mustID(c.ThreadID)
+		release := b.turns.acquire(c.ThreadID)
+		defer func() {
+			release()
+			b.Tracker.ThreadIdle(context.Background(), c.ThreadID)
+		}()
+	}
+	stopTyping := b.keepTyping(where)
+	defer stopTyping()
+
 	ctx, span := telemetry.Tracer.Start(ctx, "discord.message")
 	defer span.End()
-	out, err := b.Agent.Turn(ctx, agent.Input{Caller: c, ChannelID: m.ChannelID.String(), Text: text})
+	out, err := b.Agent.Turn(ctx, agent.Input{Caller: c, ChannelID: where.String(), Text: text})
 	if err != nil {
 		b.Log.Error("agent turn", "err", err, "trace_id", telemetry.TraceID(ctx))
 		reply(dc.MessageCreate{Content: "I can't reach my model right now. Slash commands like /request and /status still work."})
 		return
 	}
 	reply(b.viewMessage(c, out.Text, out.Views, false))
+}
+
+func (b *Bot) sender(channel snowflake.ID) func(dc.MessageCreate) {
+	return func(msg dc.MessageCreate) {
+		if _, err := b.client.Rest.CreateMessage(channel, msg); err != nil {
+			b.Log.Error("reply", "err", err)
+		}
+	}
+}
+
+func (b *Bot) openThread(ctx context.Context, m dc.Message, text string) (snowflake.ID, error) {
+	t, err := b.client.Rest.CreateThreadFromMessage(m.ChannelID, m.ID, dc.ThreadCreateFromMessage{
+		Name: ChatThreadName(text), AutoArchiveDuration: dc.AutoArchiveDuration24h})
+	if err != nil {
+		return 0, err
+	}
+	err = b.Store.CreateChatThread(ctx, store.ChatThread{ThreadID: t.ID().String(), ChannelID: m.ChannelID.String(), StarterID: m.Author.ID.String()})
+	return t.ID(), err
+}
+
+// keepTyping shows the typing indicator until stopped. Discord drops it after ten seconds, and
+// a turn that works through several requests takes longer than that.
+func (b *Bot) keepTyping(channel snowflake.ID) func() {
+	stop := make(chan struct{})
+	go func() {
+		t := time.NewTicker(8 * time.Second)
+		defer t.Stop()
+		for {
+			b.client.Rest.SendTyping(channel)
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return func() { close(stop) }
+}
+
+// turnLocks runs one agent turn at a time per thread, so two people talking to Streusel in
+// the same thread never interleave its history.
+type turnLocks struct {
+	mu    sync.Mutex
+	locks map[string]*turnLock
+}
+
+type turnLock struct {
+	sync.Mutex
+	holders int
+}
+
+func (l *turnLocks) acquire(id string) func() {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = map[string]*turnLock{}
+	}
+	t, ok := l.locks[id]
+	if !ok {
+		t = &turnLock{}
+		l.locks[id] = t
+	}
+	t.holders++
+	l.mu.Unlock()
+	t.Lock()
+	return func() {
+		t.Unlock()
+		l.mu.Lock()
+		if t.holders--; t.holders == 0 {
+			delete(l.locks, id)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// Busy reports a turn running or waiting in the thread.
+func (b *Bot) Busy(threadID string) bool {
+	b.turns.mu.Lock()
+	defer b.turns.mu.Unlock()
+	_, ok := b.turns.locks[threadID]
+	return ok
 }
 
 // choiceStore keeps the options behind buttons for an hour. Custom ids are short, so the
@@ -741,6 +874,12 @@ func (p restPoster) Send(_ context.Context, channelID string, msg dc.MessageCrea
 
 func (p restPoster) Edit(_ context.Context, channelID, messageID string, msg dc.MessageUpdate) error {
 	_, err := p.c.Rest.UpdateMessage(mustID(channelID), mustID(messageID), msg)
+	return err
+}
+
+func (p restPoster) Archive(_ context.Context, threadID string) error {
+	archived := true
+	_, err := p.c.Rest.UpdateChannel(mustID(threadID), dc.GuildThreadUpdate{Archived: &archived})
 	return err
 }
 

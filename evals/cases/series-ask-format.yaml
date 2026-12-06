@@ -1,0 +1,15 @@
+category: multi-step
+caller: {tier: household, linked: true}
+thread: true
+turns:
+  - user: could you get me the Let the Sky Fall series
+    expect:
+      forbid_attempt: [get_book, request_media]
+      reply_contains_any: [ebook, audiobook, audio, epub]
+  - user: audiobooks please!
+    expect:
+      calls:
+        - {tool: find_book, args: {scope: series, format: audiobook}}
+        - {tool: get_book, args: {book_ids: "106", format: audiobook}}
+        - {tool: get_book, args: {book_ids: "107", format: audiobook}}
+        - {tool: get_book, args: {book_ids: "108", format: audiobook}}

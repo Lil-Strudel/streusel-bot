@@ -39,6 +39,10 @@ type Caller struct {
 	Name        string
 	Tier        Tier
 	SeerrUserID int
+	// ThreadID is the Streusel chat thread the caller is talking in, if any; requests they
+	// start there post their cards in it. ThreadParentID is the channel that thread is in.
+	ThreadID       string
+	ThreadParentID string
 }
 
 // ErrDenied is returned when the caller's tier is too low.

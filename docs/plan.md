@@ -19,7 +19,7 @@ Settled decisions (from the brief and the interview):
 - **Tracing:** OpenTelemetry in the code with no backend in v1. Every log line carries `trace_id`, and each turn and tool call is recorded in Postgres. Adding Tempo later only needs an env var.
 - **Retention:** full chat transcripts are kept for 30 days, then only usage counters. `/forget` deletes your own history.
 - **Credentials:** Streusel gets its own credential for every app it calls, so its access can be rotated or revoked without touching anything else (see §9).
-- **Channels:** `#requests`, `#ask`, and `#admin` later. The budgets in §10 are accepted.
+- **Channels:** `#requests`, and `#admin` later; conversations happen in threads opened by mentions (see "Agentic threads" at the end). The budgets in §10 are accepted.
 - **Local model:** not chosen yet, so nothing is built around one model. The endpoint is just `LLM_BASE_URL` + `LLM_MODEL`.
 - **qBittorrent:** the bot uses a qBittorrent login for stall detail.
 - **Audiobooks:** Audiobookshelf handles its own scanning. No post-download logic in v1.
@@ -82,8 +82,8 @@ loosely typed and has been slow to add new component types. arikawa is well type
 interaction support is behind disgo's. The Phase 0 spike confirms Components V2, threads and
 autocomplete. If disgo fails it, fall back to discordgo. The bot connects out over the gateway
 websocket, not an HTTP interactions endpoint, so it needs **no inbound internet path**. Intents:
-`Guilds`, `GuildMessages`, `DirectMessages`, and `MessageContent` (privileged, needed only for
-`#ask`; mentions and DMs carry content without it). Member roles are fetched over REST and cached
+`Guilds`, `GuildMessages` and `DirectMessages`. The privileged `MessageContent` intent isn't
+requested: Streusel only reads mentions and DMs, which carry their content without it. Member roles are fetched over REST and cached
 for 5 minutes, so the privileged `GuildMembers` intent isn't needed.
 
 ## 3. LLM provider abstraction
@@ -197,7 +197,7 @@ Example outputs: "Stuck in Sonarr: searched 14:02, no release found" and "43% in
 
 ## 5. Discord UX
 
-- **Channels:** `#requests` holds one thread per request, `#ask` takes free text, and mentions and DMs also go to the agent. Thread names look like "Black Clover · S1".
+- **Channels:** `#requests` holds one thread per request made with a slash command. Thread names look like "Black Clover · S1". A mention anywhere opens a chat thread instead, which holds the conversation and the cards of everything requested in it.
 - **Commands:**
   - `/request kind:<tv|movie|book|audiobook> query:`. Autocomplete reads `kind`. TV/movie searches Seerr and books search Shelfmark metadata, with results cached for 60 s and a debounce. It returns up to 25 choices like "Title (Year) · TV" whose value is a typed ID.
   - `/status [title]`, `/link`, `/forget`, `/budget`, and `/admin …` (admin only).
@@ -458,3 +458,29 @@ the media docs and the apps' public API shapes, but none of it has run against t
   fixtures from the cluster to replace the hand-written ones in the tests.
 - qBittorrent: whether a second WebUI login is possible (it is not built in).
 - Discord: Components V2 rendering of the cards on a real server.
+
+## Agentic threads
+
+Free text went from one-shot replies to conversations:
+
+- **Mentions only.** Streusel reads messages that mention her, and DMs. Nothing else reaches
+  the model, including unmentioned replies in her own threads; her questions remind people to
+  @ her. The `#ask` channel is gone.
+- **Chat threads.** A mention outside her threads opens a thread on the message
+  (`chat_threads`, auto-archive after a day). The thread has one conversation shared by
+  everyone in it, with no idle reset; each speaker acts with their own tier and Seerr account.
+  Turns in a thread run one at a time. A mention inside a thread she didn't open is answered in
+  place, as before.
+- **Longer turns.** Up to 20 tool calls and 5 minutes per reply (`AGENT_MAX_STEPS`,
+  `AGENT_TIMEOUT_SECONDS`), and 80 messages of history. The prompt has her ask one clarifying
+  question when the format, seasons or match is unclear, and carry out every part of a
+  multi-part request. Pick-one cards are dropped from a reply that already started requests.
+- **Cards in the thread.** Requests started from a chat thread carry its id
+  (`authz.Caller.ThreadID`), so the tracker posts their cards and pings there instead of
+  opening a thread per request in `#requests`.
+- **Button presses.** Picking a card in a chat thread runs the tool as before and queues a
+  note (`chat_threads.pending_events`). The next turn there starts with it, so she knows what
+  was picked without spending a model call on the press.
+- **Closing.** When the last request in a chat thread is done and its requester pinged, she
+  posts a fixed sign-off and archives the thread, or does so once a running turn finishes.
+  Threads are archived, not locked, so a new post reopens one with its history.

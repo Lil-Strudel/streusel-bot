@@ -160,6 +160,64 @@ func suite(t *testing.T, s Store) {
 		}
 	})
 
+	t.Run("chat threads", func(t *testing.T) {
+		if _, err := s.ChatThread(ctx, "th1"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+		if err := s.CreateChatThread(ctx, ChatThread{ThreadID: "th1", ChannelID: "general", StarterID: "u2"}); err != nil {
+			t.Fatal(err)
+		}
+		th, err := s.ChatThread(ctx, "th1")
+		if err != nil || th.StarterID != "u2" || th.ChannelID != "general" || th.ClosedAt != nil {
+			t.Fatalf("thread = %+v, %v", th, err)
+		}
+
+		c, err := s.ThreadConversation(ctx, "th1", "u2", "fake:x")
+		if err != nil || c.DiscordID != "u2" {
+			t.Fatalf("conversation = %+v, %v", c, err)
+		}
+		if again, _ := s.ThreadConversation(ctx, "th1", "u3", "fake:x"); again.ID != c.ID {
+			t.Error("a second speaker must join the thread's conversation")
+		}
+
+		if events, _ := s.TakeThreadEvents(ctx, "th1"); len(events) != 0 {
+			t.Fatalf("events = %v", events)
+		}
+		s.AddThreadEvent(ctx, "th1", "a")
+		s.AddThreadEvent(ctx, "th1", "b")
+		if events, _ := s.TakeThreadEvents(ctx, "th1"); len(events) != 2 || events[0] != "a" || events[1] != "b" {
+			t.Fatalf("events = %v", events)
+		}
+		if events, _ := s.TakeThreadEvents(ctx, "th1"); len(events) != 0 {
+			t.Fatalf("events not cleared: %v", events)
+		}
+		if events, err := s.TakeThreadEvents(ctx, "missing"); err != nil || len(events) != 0 {
+			t.Fatalf("missing thread: %v, %v", events, err)
+		}
+
+		r := &Request{Kind: Audiobook, RequesterID: "u2", Title: "The Two Towers", Thread: Thread{ChannelID: "general", ThreadID: "th1"}}
+		if err := s.CreateRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := s.GetRequest(ctx, r.ID)
+		if got.Thread.ThreadID != "th1" || got.Thread.ChannelID != "general" {
+			t.Fatalf("thread not saved on create: %+v", got.Thread)
+		}
+		s.UpdateRequest(ctx, r.ID, func(r *Request) error { r.Stage = StageAvailable; return nil })
+		if rs, _ := s.ThreadRequests(ctx, "th1"); len(rs) != 1 || rs[0].ID != r.ID {
+			t.Fatalf("thread requests = %+v", rs)
+		}
+
+		s.SetChatThreadClosed(ctx, "th1", true)
+		if th, _ := s.ChatThread(ctx, "th1"); th.ClosedAt == nil {
+			t.Error("not closed")
+		}
+		s.SetChatThreadClosed(ctx, "th1", false)
+		if th, _ := s.ChatThread(ctx, "th1"); th.ClosedAt != nil {
+			t.Error("not reopened")
+		}
+	})
+
 	t.Run("usage", func(t *testing.T) {
 		day := time.Now()
 		s.AddUsage(ctx, "u2", day, Usage{Turns: 1, CostMicros: 50000})

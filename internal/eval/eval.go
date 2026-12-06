@@ -37,8 +37,10 @@ type Case struct {
 		Tier   string `yaml:"tier"`
 		Linked bool   `yaml:"linked"`
 	} `yaml:"caller"`
-	Setup []Step `yaml:"setup"`
-	Turns []Turn `yaml:"turns"`
+	// Thread plays the conversation in a chat thread, the way a mention starts one.
+	Thread bool   `yaml:"thread"`
+	Setup  []Step `yaml:"setup"`
+	Turns  []Turn `yaml:"turns"`
 }
 
 // Step runs a tool directly before the conversation, then lets fake time pass.
@@ -162,6 +164,13 @@ func RunCase(ctx context.Context, c Case, provider llm.Provider, price llm.Price
 	if c.Caller.Linked {
 		caller.SeerrUserID = 1
 	}
+	channel := "eval"
+	if c.Thread {
+		channel, caller.ThreadID, caller.ThreadParentID = "eval-thread", "eval-thread", "eval"
+		if err := a.Store.CreateChatThread(ctx, store.ChatThread{ThreadID: channel, ChannelID: "eval", StarterID: caller.DiscordID}); err != nil {
+			return nil, err
+		}
+	}
 	for _, s := range c.Setup {
 		if s.Tool != "" {
 			args, _ := json.Marshal(s.Args)
@@ -188,7 +197,7 @@ func RunCase(ctx context.Context, c Case, provider llm.Provider, price llm.Price
 	var results []TurnResult
 	for i, t := range c.Turns {
 		start := time.Now()
-		out, err := a.Agent.Turn(ctx, agent.Input{Caller: caller, ChannelID: "eval", Text: t.User})
+		out, err := a.Agent.Turn(ctx, agent.Input{Caller: caller, ChannelID: channel, Text: t.User})
 		res := TurnResult{Case: c.Name, Category: c.Category, Turn: i + 1, Reply: out.Text, Usage: out.Usage, Latency: time.Since(start)}
 		calls := rec.take()
 		for _, tc := range calls {

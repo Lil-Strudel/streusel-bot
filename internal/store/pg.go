@@ -128,10 +128,10 @@ func (s *PG) CreateRequest(ctx context.Context, r *Request) error {
 		r.Stage = StageRequested
 	}
 	row := s.pool.QueryRow(ctx, `INSERT INTO requests (id, kind, requester_id, title, year, poster_url, tmdb_id, tvdb_id, book_id,
-		seasons, seerr_request_id, arr_id, shelfmark_task_id, stage, detail, app)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING created_at, updated_at`,
+		seasons, seerr_request_id, arr_id, shelfmark_task_id, stage, detail, app, thread_channel_id, thread_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING created_at, updated_at`,
 		r.ID, r.Kind, r.RequesterID, r.Title, r.Year, r.PosterURL, r.TmdbID, r.TvdbID, r.BookID, seasons(r.Seasons),
-		r.SeerrRequestID, r.ArrID, r.ShelfmarkTaskID, r.Stage, r.Detail, r.App)
+		r.SeerrRequestID, r.ArrID, r.ShelfmarkTaskID, r.Stage, r.Detail, r.App, r.Thread.ChannelID, r.Thread.ThreadID)
 	return row.Scan(&r.CreatedAt, &r.UpdatedAt)
 }
 
@@ -308,6 +308,61 @@ func (s *PG) Conversation(ctx context.Context, discordID, channelID, provider st
 			discordID, channelID, provider).Scan(&c.ID)
 	}
 	return c, err
+}
+
+func (s *PG) ThreadConversation(ctx context.Context, threadID, starterID, provider string) (Conversation, error) {
+	c := Conversation{ChannelID: threadID, Provider: provider}
+	err := s.pool.QueryRow(ctx, `UPDATE conversations SET last_activity_at = now()
+		WHERE id = (SELECT id FROM conversations WHERE channel_id = $1 AND provider = $2
+			ORDER BY last_activity_at DESC LIMIT 1) RETURNING id, discord_id`,
+		threadID, provider).Scan(&c.ID, &c.DiscordID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.DiscordID = starterID
+		err = s.pool.QueryRow(ctx, `INSERT INTO conversations (discord_id, channel_id, provider) VALUES ($1, $2, $3) RETURNING id`,
+			starterID, threadID, provider).Scan(&c.ID)
+	}
+	return c, err
+}
+
+func (s *PG) CreateChatThread(ctx context.Context, t ChatThread) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO chat_threads (thread_id, channel_id, starter_id) VALUES ($1, $2, $3)
+		ON CONFLICT (thread_id) DO NOTHING`, t.ThreadID, t.ChannelID, t.StarterID)
+	return err
+}
+
+func (s *PG) ChatThread(ctx context.Context, threadID string) (ChatThread, error) {
+	t := ChatThread{ThreadID: threadID}
+	err := s.pool.QueryRow(ctx, `SELECT channel_id, starter_id, created_at, closed_at FROM chat_threads WHERE thread_id = $1`,
+		threadID).Scan(&t.ChannelID, &t.StarterID, &t.CreatedAt, &t.ClosedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ChatThread{}, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *PG) SetChatThreadClosed(ctx context.Context, threadID string, closed bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE chat_threads SET closed_at = CASE WHEN $2 THEN now() END WHERE thread_id = $1`, threadID, closed)
+	return err
+}
+
+func (s *PG) AddThreadEvent(ctx context.Context, threadID, text string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE chat_threads SET pending_events = array_append(pending_events, $2) WHERE thread_id = $1`, threadID, text)
+	return err
+}
+
+func (s *PG) TakeThreadEvents(ctx context.Context, threadID string) ([]string, error) {
+	var events []string
+	err := s.pool.QueryRow(ctx, `UPDATE chat_threads t SET pending_events = '{}'
+		FROM (SELECT thread_id, pending_events FROM chat_threads WHERE thread_id = $1 FOR UPDATE) old
+		WHERE t.thread_id = old.thread_id RETURNING old.pending_events`, threadID).Scan(&events)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return events, err
+}
+
+func (s *PG) ThreadRequests(ctx context.Context, threadID string) ([]Request, error) {
+	return s.collect(ctx, `SELECT `+requestCols+` FROM requests WHERE thread_id = $1 ORDER BY created_at`, threadID)
 }
 
 func (s *PG) AppendMessages(ctx context.Context, id int64, msgs []llm.Message) error {

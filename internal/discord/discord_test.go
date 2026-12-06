@@ -89,6 +89,8 @@ type fakePoster struct {
 	sends     []string
 	edits     int
 	members   []string
+	sentTo    []string
+	archived  []string
 }
 
 func (f *fakePoster) CreateThread(context.Context, string, string) (string, error) {
@@ -97,7 +99,7 @@ func (f *fakePoster) CreateThread(context.Context, string, string) (string, erro
 	f.threads++
 	return "thread1", nil
 }
-func (f *fakePoster) Send(_ context.Context, _ string, m dc.MessageCreate) (string, error) {
+func (f *fakePoster) Send(_ context.Context, channel string, m dc.MessageCreate) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failSends > 0 {
@@ -105,12 +107,19 @@ func (f *fakePoster) Send(_ context.Context, _ string, m dc.MessageCreate) (stri
 		return "", errors.New("400 Invalid Form Body")
 	}
 	f.sends = append(f.sends, m.Content)
+	f.sentTo = append(f.sentTo, channel)
 	return "msg" + string(rune('0'+len(f.sends))), nil
 }
 func (f *fakePoster) Edit(context.Context, string, string, dc.MessageUpdate) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.edits++
+	return nil
+}
+func (f *fakePoster) Archive(_ context.Context, thread string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.archived = append(f.archived, thread)
 	return nil
 }
 func (f *fakePoster) AddMember(_ context.Context, _, user string) error {
@@ -203,5 +212,130 @@ func TestDirectRepliesHideTheModelText(t *testing.T) {
 	}
 	if text, views := directReply(tools.Result{Text: "No ebook found."}); text != "No ebook found." || len(views) != 0 {
 		t.Errorf("without a view: text=%q views=%v", text, views)
+	}
+}
+
+func TestChatThreadRequestsPostTheirCardsInTheThread(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewMem()
+	fp := &fakePoster{}
+	tr := &Tracker{Poster: fp, Store: s, ChannelID: "requests", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s.CreateChatThread(ctx, store.ChatThread{ThreadID: "chat1", ChannelID: "general", StarterID: "123"})
+	r := store.Request{Kind: store.Audiobook, RequesterID: "123", Title: "The Hobbit", Stage: store.StageSearching,
+		Thread: store.Thread{ChannelID: "general", ThreadID: "chat1"}}
+	s.CreateRequest(ctx, &r)
+
+	tr.Notify(ctx, r)
+	got, _ := s.GetRequest(ctx, r.ID)
+	if fp.threads != 0 || len(fp.members) != 0 || len(fp.sentTo) != 1 || fp.sentTo[0] != "chat1" || got.Thread.CardMessageID == "" {
+		t.Fatalf("threads=%d members=%v sentTo=%v thread=%+v", fp.threads, fp.members, fp.sentTo, got.Thread)
+	}
+}
+
+func TestChatThreadClosesOnceEverythingIsDone(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewMem()
+	fp := &fakePoster{}
+	busy := false
+	tr := &Tracker{Poster: fp, Store: s, ChannelID: "requests", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Busy: func(string) bool { return busy }}
+	s.CreateChatThread(ctx, store.ChatThread{ThreadID: "chat1", ChannelID: "general", StarterID: "123"})
+	var reqs []store.Request
+	for _, title := range []string{"The Fellowship of the Ring", "The Two Towers"} {
+		r := store.Request{Kind: store.Audiobook, RequesterID: "123", Title: title, Stage: store.StageSearching,
+			Thread: store.Thread{ChannelID: "general", ThreadID: "chat1"}}
+		s.CreateRequest(ctx, &r)
+		tr.Notify(ctx, r)
+		reqs = append(reqs, r)
+	}
+	finish := func(r store.Request) {
+		s.UpdateRequest(ctx, r.ID, func(x *store.Request) error { x.Stage = store.StageAvailable; return nil })
+		tr.Notify(ctx, r)
+	}
+	closed := func() bool {
+		th, _ := s.ChatThread(ctx, "chat1")
+		return th.ClosedAt != nil
+	}
+
+	finish(reqs[0])
+	if closed() || len(fp.archived) != 0 {
+		t.Fatal("closed with a request still running")
+	}
+	busy = true
+	finish(reqs[1])
+	if closed() || len(fp.archived) != 0 {
+		t.Fatal("closed during a turn")
+	}
+	busy = false
+	tr.ThreadIdle(ctx, "chat1")
+	if !closed() || len(fp.archived) != 1 || fp.archived[0] != "chat1" {
+		t.Fatalf("not closed after the turn: archived=%v", fp.archived)
+	}
+	if last := fp.sends[len(fp.sends)-1]; last != signOff {
+		t.Errorf("last message = %q", last)
+	}
+	tr.ThreadIdle(ctx, "chat1")
+	if len(fp.archived) != 1 {
+		t.Error("closed twice")
+	}
+}
+
+func TestChatThreadWithoutRequestsStaysOpen(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewMem()
+	fp := &fakePoster{}
+	tr := &Tracker{Poster: fp, Store: s, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s.CreateChatThread(ctx, store.ChatThread{ThreadID: "chat1", ChannelID: "general", StarterID: "123"})
+	tr.CloseIfDone(ctx, "chat1")
+	if len(fp.archived) != 0 || len(fp.sends) != 0 {
+		t.Errorf("a chat with nothing requested was closed: %v %v", fp.archived, fp.sends)
+	}
+}
+
+func TestChatThreadName(t *testing.T) {
+	for in, want := range map[string]string{
+		"could you get me the lord of the rings series": "could you get me the lord of the rings series",
+		"get <@42> and me\nthe Dune books":              "get and me the Dune books",
+		"  <@&7>  ":                                     "Chat with Streusel",
+		strings.Repeat("a", 80):                         strings.Repeat("a", 49) + "…",
+	} {
+		if got := ChatThreadName(in); got != want {
+			t.Errorf("ChatThreadName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestTurnLocks(t *testing.T) {
+	b := &Bot{}
+	release := b.turns.acquire("chat1")
+	if !b.Busy("chat1") || b.Busy("chat2") {
+		t.Fatal("busy not reported")
+	}
+	got := make(chan struct{})
+	go func() {
+		r := b.turns.acquire("chat1")
+		close(got)
+		r()
+	}()
+	select {
+	case <-got:
+		t.Fatal("a second turn ran alongside the first")
+	case <-time.After(20 * time.Millisecond):
+	}
+	release()
+	<-got
+	time.Sleep(5 * time.Millisecond)
+	if b.Busy("chat1") {
+		t.Error("still busy after both turns")
+	}
+}
+
+func TestStartedTextInTheSameThreadHasNoLinks(t *testing.T) {
+	here := tools.Started{Requests: []store.Request{{Title: "Dune", Thread: store.Thread{ThreadID: "chat1"}}}}
+	if out := StartedText(here, "chat1"); strings.Contains(out, "<#") {
+		t.Errorf("linked the thread it is in: %s", out)
+	}
+	if out := StartedText(here, ""); !strings.Contains(out, "<#chat1>") {
+		t.Errorf("missing link: %s", out)
 	}
 }

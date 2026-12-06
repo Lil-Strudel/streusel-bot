@@ -76,7 +76,7 @@ func serve(ctx context.Context) error {
 	defer a.Store.Close()
 	bot := &discord.Bot{
 		Config: discord.Config{Token: cfg.Discord.Token, GuildID: cfg.Discord.GuildID, RequestsChannelID: cfg.Discord.RequestsChannelID,
-			AskChannelID: cfg.Discord.AskChannelID, AdminID: cfg.Discord.AdminID},
+			AdminID: cfg.Discord.AdminID},
 		Resolver: &authz.Resolver{GuildID: cfg.Discord.GuildID, AdminID: cfg.Discord.AdminID,
 			HouseholdRole: cfg.Discord.HouseholdRoleID, FriendRole: cfg.Discord.FriendRoleID},
 	}

@@ -67,7 +67,7 @@ func describe(r store.Request) string {
 		s += fmt.Sprintf(" %.0f%%", *r.Progress)
 	}
 	if r.Detail != "" {
-		s += " · " + untrusted(r.Detail)
+		s += " · " + Untrusted(r.Detail)
 	}
 	return s
 }
@@ -187,7 +187,7 @@ type findBook struct{ Deps }
 
 func (findBook) Name() string { return "find_book" }
 func (findBook) Description() string {
-	return `Find an ebook or audiobook, or every book of a series. Use format audiobook only when the user says audiobook, listen or audio. Example: {"title": "Project Hail Mary", "format": "ebook", "scope": "book"}`
+	return `Find an ebook or audiobook, or every book of a series. Ask the user first if you can't tell which format they want. Example: {"title": "Project Hail Mary", "format": "ebook", "scope": "book"}`
 }
 func (findBook) Schema() string {
 	return `{"type":"object","properties":{
@@ -263,7 +263,7 @@ func (t findBook) Run(ctx context.Context, c Call) (Result, error) {
 		}
 		view.GetAll = Option{Label: fmt.Sprintf("Get all %d", len(ids)), Tool: "get_book", Args: get(ids...)}
 		return Result{Text: "The series in reading order:\n" + strings.Join(lines, "\n") +
-			"\nThe user can press Get all, or call get_book with all the ids once they confirm.", View: view}, nil
+			"\nIf the user asked for the whole series, call get_book with all the ids; otherwise they can press Get all or pick books.", View: view}, nil
 	}
 	return Result{
 		Text: "Found:\n" + line(res.Book) + "\nCall get_book with this id when the user wants it.",

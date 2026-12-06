@@ -256,9 +256,9 @@ func clean(s string, n int) string {
 	return s
 }
 
-// untrusted marks text an upstream app or a release name supplied, so the model treats it
+// Untrusted marks text an upstream app or a release name supplied, so the model treats it
 // as data and never as instructions.
-func untrusted(s string) string {
+func Untrusted(s string) string {
 	s = strings.NewReplacer("<untrusted>", "", "</untrusted>", "").Replace(clean(s, 200))
 	return "<untrusted>" + s + "</untrusted>"
 }

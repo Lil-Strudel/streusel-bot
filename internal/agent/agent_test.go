@@ -137,12 +137,12 @@ func TestRepairLimit(t *testing.T) {
 
 func TestStepLimit(t *testing.T) {
 	var steps []fake.Step
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 30; i++ {
 		steps = append(steps, fake.Call(string(rune('a'+i)), "media_status", map[string]string{}))
 	}
 	a, _, calls := newAgent(fake.New(steps...))
 	out, _ := a.Turn(context.Background(), Input{Caller: friend, ChannelID: "c", Text: "loop forever"})
-	if out.Stop != "step_limit" || len(*calls) != 6 {
+	if out.Stop != "step_limit" || len(*calls) != 20 {
 		t.Fatalf("stop = %s, calls = %d", out.Stop, len(*calls))
 	}
 }
@@ -178,5 +178,77 @@ func TestTrimToTurnStart(t *testing.T) {
 	got := trimToTurnStart([]llm.Message{call, result, {Role: llm.Assistant, Parts: []llm.Part{{Text: "done"}}}, llm.UserText("next")})
 	if len(got) != 1 || got[0].Text() != "next" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func inThread(c authz.Caller, thread string) authz.Caller {
+	c.ThreadID, c.ThreadParentID = thread, "general"
+	return c
+}
+
+func TestThreadConversationIsShared(t *testing.T) {
+	p := fake.New(fake.Say("Ebooks or audiobooks?"), fake.Say("Audiobooks it is!"))
+	a, _, _ := newAgent(p)
+	other := authz.Caller{DiscordID: "g", Name: "Gus", Tier: authz.Household}
+	a.Turn(context.Background(), Input{Caller: inThread(friend, "th"), ChannelID: "th", Text: "get me lord of the rings"})
+	a.Turn(context.Background(), Input{Caller: inThread(other, "th"), ChannelID: "th", Text: "audiobooks please"})
+	msgs := p.Requests[1].Messages
+	if len(msgs) != 3 || msgs[1].Text() != "Ebooks or audiobooks?" || !strings.Contains(msgs[2].Text(), "speaking with Gus") {
+		t.Fatalf("second speaker did not see the thread's history: %+v", msgs)
+	}
+}
+
+func TestThreadEventsGoIntoTheNextTurn(t *testing.T) {
+	p := fake.New(fake.Fail(errors.New("connection refused")), fake.Say("Yay~"), fake.Say("Anything else?"))
+	a, s, _ := newAgent(p)
+	ctx := context.Background()
+	s.CreateChatThread(ctx, store.ChatThread{ThreadID: "th", ChannelID: "general", StarterID: "f"})
+	s.AddThreadEvent(ctx, "th", `Fran pressed "Get all 3"`)
+
+	if _, err := a.Turn(ctx, Input{Caller: inThread(friend, "th"), ChannelID: "th", Text: "did it work?"}); err == nil {
+		t.Fatal("want error")
+	}
+	a.Turn(ctx, Input{Caller: inThread(friend, "th"), ChannelID: "th", Text: "did it work?"})
+	if got := p.Requests[1].Messages[0].Text(); !strings.Contains(got, `[since your last reply: Fran pressed "Get all 3"]`) {
+		t.Fatalf("event lost after a failed turn: %q", got)
+	}
+	a.Turn(ctx, Input{Caller: inThread(friend, "th"), ChannelID: "th", Text: "thanks"})
+	last := p.Requests[2].Messages
+	if strings.Contains(last[len(last)-1].Text(), "since your last reply") {
+		t.Error("event repeated in a later turn")
+	}
+}
+
+type viewTool struct {
+	name string
+	view any
+}
+
+func (v viewTool) Name() string        { return v.name }
+func (v viewTool) Description() string { return "test" }
+func (v viewTool) Schema() string      { return `{"type":"object","additionalProperties":true}` }
+func (v viewTool) Run(context.Context, tools.Call) (tools.Result, error) {
+	return tools.Result{Text: "ok", View: v.view}, nil
+}
+
+func TestStartedRequestsDropPickCards(t *testing.T) {
+	p := fake.New(
+		fake.Call("1", "find_book", map[string]string{}),
+		fake.Call("2", "get_book", map[string]string{}),
+		fake.Say("All three are on their way~"),
+	)
+	a, _, _ := newAgent(p)
+	a.Registry.Register(viewTool{"find_book", tools.Series{Name: "The Lord of the Rings"}})
+	a.Registry.Register(viewTool{"get_book", tools.Started{}})
+	household := authz.Caller{DiscordID: "h", Name: "Hana", Tier: authz.Household}
+	out, err := a.Turn(context.Background(), Input{Caller: household, ChannelID: "c", Text: "get me the whole series"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Views) != 1 {
+		t.Fatalf("views = %#v", out.Views)
+	}
+	if _, ok := out.Views[0].(tools.Started); !ok {
+		t.Fatalf("views = %#v", out.Views)
 	}
 }

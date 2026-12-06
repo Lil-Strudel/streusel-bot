@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
@@ -19,7 +20,7 @@ type Config struct {
 	Backends string
 
 	Discord struct {
-		Token, GuildID, AdminID, RequestsChannelID, AskChannelID, HouseholdRoleID, FriendRoleID string
+		Token, GuildID, AdminID, RequestsChannelID, HouseholdRoleID, FriendRoleID string
 	}
 
 	LLM struct {
@@ -31,6 +32,11 @@ type Config struct {
 		TextToolCalls bool
 		Fallbacks     bool
 		Price         struct{ Input, Output, CacheRead, CacheWrite float64 }
+	}
+
+	Agent struct {
+		MaxSteps int
+		Timeout  time.Duration
 	}
 
 	Apps struct {
@@ -111,7 +117,6 @@ func Load() (Config, error) {
 	c.Discord.GuildID = r.req("DISCORD_GUILD_ID")
 	c.Discord.AdminID = r.req("DISCORD_ADMIN_ID")
 	c.Discord.RequestsChannelID = r.req("DISCORD_REQUESTS_CHANNEL_ID")
-	c.Discord.AskChannelID = r.str("DISCORD_ASK_CHANNEL_ID", "")
 	c.Discord.HouseholdRoleID = r.str("DISCORD_HOUSEHOLD_ROLE_ID", "")
 	c.Discord.FriendRoleID = r.str("DISCORD_FRIEND_ROLE_ID", "")
 
@@ -120,6 +125,8 @@ func Load() (Config, error) {
 	c.LLM.BaseURL = r.str("LLM_BASE_URL", "")
 	c.LLM.Effort = r.str("LLM_EFFORT", "low")
 	c.LLM.TextToolCalls = r.boolean("LLM_TEXT_TOOL_CALLS", false)
+	c.Agent.MaxSteps = int(r.num("AGENT_MAX_STEPS", 20))
+	c.Agent.Timeout = time.Duration(r.num("AGENT_TIMEOUT_SECONDS", 300) * float64(time.Second))
 	c.LLM.Fallbacks = r.boolean("LLM_FALLBACKS", true)
 	switch c.LLM.Provider {
 	case "anthropic":

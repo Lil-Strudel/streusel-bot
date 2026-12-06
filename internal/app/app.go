@@ -183,7 +183,8 @@ func Build(ctx context.Context, c config.Config, log *slog.Logger, provider llm.
 		a.Registry.Register(t)
 	}
 
-	a.Agent = &agent.Agent{Provider: provider, Price: price, Registry: a.Registry, Store: a.Store, Budget: a.Budget, Log: log, Effort: c.LLM.Effort}
+	a.Agent = &agent.Agent{Provider: provider, Price: price, Registry: a.Registry, Store: a.Store, Budget: a.Budget, Log: log, Effort: c.LLM.Effort,
+		MaxSteps: c.Agent.MaxSteps, Timeout: c.Agent.Timeout}
 
 	a.Runner = &jobs.Runner{Store: a.Store, Log: log,
 		Handlers: map[string]jobs.Handler{
@@ -225,7 +226,7 @@ func (a *App) Serve(ctx context.Context, bot *discord.Bot) error {
 	bot.Registry, bot.Agent, bot.Store, bot.Budget, bot.Confirm = a.Registry, a.Agent, a.Store, a.Budget, a.Confirm
 	bot.Deps, bot.Books, bot.Media, bot.Seerr, bot.Log = a.Deps, a.Books, a.Media, a.seerr, a.Log
 	bot.Tracker = &discord.Tracker{Store: a.Store, ChannelID: bot.Config.RequestsChannelID, Choices: a.Books.Choices,
-		Log: a.Log, MinEdit: 5 * time.Second}
+		Log: a.Log, MinEdit: 5 * time.Second, Busy: bot.Busy}
 	a.Notify = bot.Tracker.Notify
 	a.AlertAdmin = bot.AlertAdmin
 	if err := bot.Open(ctx); err != nil {

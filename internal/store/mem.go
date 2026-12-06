@@ -24,6 +24,7 @@ type Mem struct {
 	nextJob       int64
 	actions       map[string]memAction
 	conversations []memConversation
+	chatThreads   map[string]*memChatThread
 	messages      map[int64][]memMessage
 	turns         []Turn
 	toolCalls     []ToolCall
@@ -49,6 +50,11 @@ type memConversation struct {
 	last time.Time
 }
 
+type memChatThread struct {
+	ChatThread
+	events []string
+}
+
 type memMessage struct {
 	msg llm.Message
 	at  time.Time
@@ -57,7 +63,7 @@ type memMessage struct {
 func NewMem() *Mem {
 	return &Mem{
 		users: map[string]User{}, requests: map[string]Request{}, jobs: map[int64]*memJob{},
-		actions: map[string]memAction{}, messages: map[int64][]memMessage{}, usage: map[string]Usage{},
+		actions: map[string]memAction{}, messages: map[int64][]memMessage{}, usage: map[string]Usage{}, chatThreads: map[string]*memChatThread{},
 		webhooks: map[[32]byte]time.Time{}, Now: time.Now,
 	}
 }
@@ -312,6 +318,82 @@ func (m *Mem) Conversation(_ context.Context, discordID, channelID, provider str
 	c := memConversation{Conversation: Conversation{ID: int64(len(m.conversations) + 1), DiscordID: discordID, ChannelID: channelID, Provider: provider}, last: now}
 	m.conversations = append(m.conversations, c)
 	return c.Conversation, nil
+}
+
+func (m *Mem) ThreadConversation(_ context.Context, threadID, starterID, provider string) (Conversation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.Now()
+	for i := len(m.conversations) - 1; i >= 0; i-- {
+		c := &m.conversations[i]
+		if c.ChannelID == threadID && c.Provider == provider {
+			c.last = now
+			return c.Conversation, nil
+		}
+	}
+	c := memConversation{Conversation: Conversation{ID: int64(len(m.conversations) + 1), DiscordID: starterID, ChannelID: threadID, Provider: provider}, last: now}
+	m.conversations = append(m.conversations, c)
+	return c.Conversation, nil
+}
+
+func (m *Mem) CreateChatThread(_ context.Context, t ChatThread) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.chatThreads[t.ThreadID]; !ok {
+		t.CreatedAt, t.ClosedAt = m.Now(), nil
+		m.chatThreads[t.ThreadID] = &memChatThread{ChatThread: t}
+	}
+	return nil
+}
+
+func (m *Mem) ChatThread(_ context.Context, threadID string) (ChatThread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.chatThreads[threadID]
+	if !ok {
+		return ChatThread{}, ErrNotFound
+	}
+	return t.ChatThread, nil
+}
+
+func (m *Mem) SetChatThreadClosed(_ context.Context, threadID string, closed bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t, ok := m.chatThreads[threadID]; ok {
+		t.ClosedAt = nil
+		if closed {
+			now := m.Now()
+			t.ClosedAt = &now
+		}
+	}
+	return nil
+}
+
+func (m *Mem) AddThreadEvent(_ context.Context, threadID, text string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t, ok := m.chatThreads[threadID]; ok {
+		t.events = append(t.events, text)
+	}
+	return nil
+}
+
+func (m *Mem) TakeThreadEvents(_ context.Context, threadID string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.chatThreads[threadID]
+	if !ok {
+		return nil, nil
+	}
+	events := t.events
+	t.events = nil
+	return events, nil
+}
+
+func (m *Mem) ThreadRequests(_ context.Context, threadID string) ([]Request, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.list(func(r Request) bool { return threadID != "" && r.Thread.ThreadID == threadID }), nil
 }
 
 func (m *Mem) AppendMessages(_ context.Context, id int64, msgs []llm.Message) error {

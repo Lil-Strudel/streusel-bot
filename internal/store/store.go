@@ -135,6 +135,16 @@ type Conversation struct {
 	Provider  string
 }
 
+// ChatThread is a Discord thread Streusel opened for a conversation. Requests started in it
+// post their cards there, and it is archived once all of them are done.
+type ChatThread struct {
+	ThreadID  string
+	ChannelID string
+	StarterID string
+	CreatedAt time.Time
+	ClosedAt  *time.Time
+}
+
 type Turn struct {
 	ConversationID int64
 	DiscordID      string
@@ -218,9 +228,24 @@ type Conversations interface {
 	// Conversation returns the user's conversation in a channel, or starts a new one when the
 	// last was idle longer than idle or used another provider.
 	Conversation(ctx context.Context, discordID, channelID, provider string, idle time.Duration) (Conversation, error)
+	// ThreadConversation returns the one conversation of a chat thread, shared by everyone in
+	// it and never reset for being idle.
+	ThreadConversation(ctx context.Context, threadID, starterID, provider string) (Conversation, error)
 	AppendMessages(ctx context.Context, conversationID int64, msgs []llm.Message) error
 	RecentMessages(ctx context.Context, conversationID int64, n int) ([]llm.Message, error)
 	ForgetUser(ctx context.Context, discordID string) error
+}
+
+type ChatThreads interface {
+	CreateChatThread(ctx context.Context, t ChatThread) error
+	ChatThread(ctx context.Context, threadID string) (ChatThread, error)
+	SetChatThreadClosed(ctx context.Context, threadID string, closed bool) error
+	// AddThreadEvent queues a note, such as a button press, for the thread's next agent turn.
+	AddThreadEvent(ctx context.Context, threadID, text string) error
+	// TakeThreadEvents returns the queued notes and clears them.
+	TakeThreadEvents(ctx context.Context, threadID string) ([]string, error)
+	// ThreadRequests returns every request started in a thread, open or done.
+	ThreadRequests(ctx context.Context, threadID string) ([]Request, error)
 }
 
 type Accounting interface {
@@ -243,6 +268,7 @@ type Store interface {
 	Jobs
 	Actions
 	Conversations
+	ChatThreads
 	Accounting
 	Webhooks
 	// Purge enforces retention: chat content after 30 days, raw webhooks after 7.

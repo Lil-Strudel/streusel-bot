@@ -180,6 +180,10 @@ const ReconcileKind = "reconcile"
 
 // Request asks Seerr for a title as the caller's own Seerr user, so Seerr's auto-approve
 // setting and quota for that user decide what happens next.
+func callerThread(c authz.Caller) store.Thread {
+	return store.Thread{ChannelID: c.ThreadParentID, ThreadID: c.ThreadID}
+}
+
 func (s *Service) Request(ctx context.Context, c authz.Caller, tmdbID int, kind store.Kind, want Seasons) (store.Request, error) {
 	if c.SeerrUserID == 0 {
 		return store.Request{}, &UserError{"Link your Seerr account first: set your Discord ID in Seerr (Settings → Notifications → Discord), then run /link."}
@@ -201,7 +205,7 @@ func (s *Service) Request(ctx context.Context, c authz.Caller, tmdbID int, kind 
 		return store.Request{}, &UserError{fmt.Sprintf("%s is already in the library.", d.DisplayTitle())}
 	}
 	r := store.Request{Kind: kind, RequesterID: c.DiscordID, Title: d.DisplayTitle(), Year: yearOf(d), TmdbID: tmdbID,
-		TvdbID: d.ExternalIDs.TvdbID, PosterURL: seerr.PosterURL(d.PosterPath), App: "Seerr"}
+		TvdbID: d.ExternalIDs.TvdbID, PosterURL: seerr.PosterURL(d.PosterPath), App: "Seerr", Thread: callerThread(c)}
 	nr := seerr.NewRequest{MediaType: string(kind), MediaID: tmdbID, UserID: c.SeerrUserID}
 	if kind == store.TV {
 		if r.Seasons, err = resolveSeasons(d, want); err != nil {

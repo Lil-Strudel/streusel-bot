@@ -196,7 +196,8 @@ func (s *Service) Get(ctx context.Context, c authz.Caller, ids []string, format 
 	out := existing
 	for _, p := range picks {
 		r := store.Request{Kind: kind, RequesterID: c.DiscordID, Title: p.book.Title, Year: p.book.Year,
-			PosterURL: p.book.CoverURL, BookID: p.book.ID, Stage: StageFor("search"), App: "Shelfmark", Detail: "Looking for downloads"}
+			PosterURL: p.book.CoverURL, BookID: p.book.ID, Stage: StageFor("search"), App: "Shelfmark", Detail: "Looking for downloads",
+			Thread: store.Thread{ChannelID: c.ThreadParentID, ThreadID: c.ThreadID}}
 		if err := s.Store.CreateRequest(ctx, &r); err != nil {
 			return nil, err
 		}
