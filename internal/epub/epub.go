@@ -529,12 +529,28 @@ func ReportOf(opf string) (Report, error) {
 }
 
 // Matches reports whether the file's own title and author plausibly name the wanted book:
-// small differences such as a subtitle, a leading "The" or initials are allowed.
+// small differences such as a subtitle, a series prefix, a leading "The" or initials are allowed.
 func Matches(r Report, title string, authors []string) bool {
 	return titleMatches(r.Title, title) && (len(authors) == 0 || len(r.Authors) == 0 || authorMatches(r.Authors, authors))
 }
 
+// titleSeparator splits titles such as "The Lord of the Rings 3 - The Return of the King".
+// Only an explicit separator counts, so "Before the Storm" never matches "Storm".
+var titleSeparator = regexp.MustCompile(`\s+[-–—]\s+|:\s+`)
+
 func titleMatches(have, want string) bool {
+	if titleEqual(have, want) {
+		return true
+	}
+	for _, part := range titleSeparator.Split(have, -1)[1:] {
+		if titleEqual(part, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func titleEqual(have, want string) bool {
 	norm := func(s string) string {
 		w := words(s)
 		if len(w) > 0 && (w[0] == "the" || w[0] == "a" || w[0] == "an") {

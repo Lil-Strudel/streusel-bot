@@ -263,6 +263,25 @@ func TestMatches(t *testing.T) {
 	}
 }
 
+func TestMatchesSeriesPrefix(t *testing.T) {
+	tolkien := []string{"J.R.R. Tolkien"}
+	for _, tc := range []struct {
+		have, want string
+		ok         bool
+	}{
+		{"The Lord of the Rings 3 - The Return of the King", "The Return of the King", true},
+		{"Stormlight Archive 1: The Way of Kings", "The Way of Kings", true},
+		{"The Lord of the Rings 3 – The Return of the King", "The Two Towers", false},
+		{"Before the Storm", "Storm", false},
+		{"Last-Minute Plans", "Minute Plans", false},
+	} {
+		r := Report{Title: tc.have, Authors: []string{"J. R. R. Tolkien"}}
+		if got := Matches(r, tc.want, tolkien); got != tc.ok {
+			t.Errorf("Matches(%q, %q) = %v, want %v", tc.have, tc.want, got, tc.ok)
+		}
+	}
+}
+
 func TestMetaJSON(t *testing.T) {
 	var m Meta
 	if err := json.Unmarshal([]byte(`{"title":"X","authors":["A"],"series":"S","position":2,"year":2016,"description":null,"language":"en"}`), &m); err != nil {

@@ -240,3 +240,37 @@ func TestAdminActionNeedsConfirm(t *testing.T) {
 		t.Fatalf("execute: %v %v", err, m.cancelled)
 	}
 }
+
+func TestFindBookFlagsAnOmnibusAsBookOne(t *testing.T) {
+	r, _, b, _, _ := setup()
+	p1, p2 := 1.0, 2.0
+	b.find = books.FindResult{Kind: "series", Series: []books.SearchBook{
+		{ID: "1", Title: "The Lord of the Rings", Authors: []string{"J.R.R. Tolkien"}, SeriesName: "The Lord of the Rings", SeriesPosition: &p1},
+		{ID: "2", Title: "The Two Towers", Authors: []string{"J.R.R. Tolkien"}, SeriesName: "The Lord of the Rings", SeriesPosition: &p2},
+	}}
+	res, _ := run(r, "find_book", friend, `{"title":"The Lord of the Rings","format":"ebook","scope":"series"}`)
+	if !strings.Contains(res.Text, "one-volume edition") {
+		t.Errorf("omnibus not flagged: %s", res.Text)
+	}
+	b.find.Series[0].Title = "The Fellowship of the Ring"
+	res, _ = run(r, "find_book", friend, `{"title":"The Lord of the Rings","format":"ebook","scope":"series"}`)
+	if strings.Contains(res.Text, "one-volume edition") {
+		t.Errorf("flagged a normal series: %s", res.Text)
+	}
+}
+
+func TestStartedTextSaysWhereProgressShows(t *testing.T) {
+	r, _, b, _, _ := setup()
+	b.find = books.FindResult{Kind: "found", Book: books.SearchBook{ID: "1", Title: "Dune", Authors: []string{"Frank Herbert"}}}
+	run(r, "find_book", friend, `{"title":"Dune","format":"ebook","scope":"book"}`)
+	inThread := friend
+	inThread.ThreadID = "chat1"
+	res, err := run(r, "get_book", inThread, `{"book_ids":["1"],"format":"ebook"}`)
+	if err != nil || !strings.Contains(res.Text, "in this thread") {
+		t.Errorf("in a chat thread: %q, %v", res.Text, err)
+	}
+	res, _ = run(r, "get_book", friend, `{"book_ids":["1"],"format":"ebook"}`)
+	if !strings.Contains(res.Text, "its own thread") {
+		t.Errorf("outside a chat thread: %q", res.Text)
+	}
+}

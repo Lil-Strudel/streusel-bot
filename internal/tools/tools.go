@@ -176,7 +176,7 @@ func (t requestMedia) Run(ctx context.Context, c Call) (Result, error) {
 		return Result{}, err
 	}
 	return Result{
-		Text: "Requested. " + describe(r) + "\nProgress shows in the request's thread; the user is pinged when it is ready.",
+		Text: "Requested. " + describe(r) + "\n" + progressNote(c),
 		View: Started{Requests: []store.Request{r}},
 	}, nil
 }
@@ -262,13 +262,39 @@ func (t findBook) Run(ctx context.Context, c Call) (Result, error) {
 			ids = append(ids, b.ID)
 		}
 		view.GetAll = Option{Label: fmt.Sprintf("Get all %d", len(ids)), Tool: "get_book", Args: get(ids...)}
-		return Result{Text: "The series in reading order:\n" + strings.Join(lines, "\n") +
-			"\nIf the user asked for the whole series, call get_book with all the ids; otherwise they can press Get all or pick books.", View: view}, nil
+		text := "The series in reading order:\n" + strings.Join(lines, "\n")
+		if omnibus := omnibusIn(res.Series); omnibus != "" {
+			text += fmt.Sprintf("\nThe book titled %q has the series' own name, so it may be a one-volume edition of the whole series rather than book 1. "+
+				"Search for book 1 by its own title before getting it, and don't get both unless the user wants the one-volume edition.", clean(omnibus, 80))
+		}
+		return Result{Text: text + "\nIf the user asked for the whole series, call get_book with all the ids; otherwise they can press Get all or pick books.", View: view}, nil
 	}
 	return Result{
 		Text: "Found:\n" + line(res.Book) + "\nCall get_book with this id when the user wants it.",
 		View: Choice{Prompt: "Is this the one?", Options: []Option{option(res.Book)}},
 	}, nil
+}
+
+// omnibusIn returns the title of a series book named after the series itself, which
+// metadata sources often list as book 1 in place of the real first book.
+func omnibusIn(series []books.SearchBook) string {
+	if len(series) < 2 {
+		return ""
+	}
+	for _, b := range series {
+		if strings.EqualFold(strings.TrimSpace(b.Title), strings.TrimSpace(b.SeriesName)) {
+			return b.Title
+		}
+	}
+	return ""
+}
+
+// progressNote tells the model where the user follows a request's progress.
+func progressNote(c Call) string {
+	if c.Caller.ThreadID != "" {
+		return "Their cards in this thread show live progress; the user is pinged here when each is done."
+	}
+	return "Each request has its own thread with live progress; the user is pinged when it is done."
 }
 
 // get_book
@@ -324,7 +350,7 @@ func (t getBook) Run(ctx context.Context, c Call) (Result, error) {
 		lines = append(lines, "- "+describe(r))
 	}
 	return Result{
-		Text: "Started:\n" + strings.Join(lines, "\n") + "\nEach book has its own thread with live progress; the user is pinged when it is done.",
+		Text: "Started:\n" + strings.Join(lines, "\n") + "\n" + progressNote(c),
 		View: Started{Requests: reqs},
 	}, nil
 }
