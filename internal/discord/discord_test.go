@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dc "github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/Lil-Strudel/streusel-bot/internal/books"
 	"github.com/Lil-Strudel/streusel-bot/internal/store"
@@ -337,5 +338,19 @@ func TestStartedTextInTheSameThreadHasNoLinks(t *testing.T) {
 	}
 	if out := StartedText(here, ""); !strings.Contains(out, "<#chat1>") {
 		t.Errorf("missing link: %s", out)
+	}
+}
+
+func TestRoleCacheFetchesOnceAndKeepsRolesOnError(t *testing.T) {
+	var c roleCache
+	calls := 0
+	fetch := func() ([]snowflake.ID, error) { calls++; return []snowflake.ID{7}, nil }
+	c.get(fetch)
+	if got := c.get(fetch); calls != 1 || len(got) != 1 || got[0] != 7 {
+		t.Fatalf("calls = %d, roles = %v", calls, got)
+	}
+	c.at = time.Now().Add(-10 * time.Minute)
+	if got := c.get(func() ([]snowflake.ID, error) { return nil, errors.New("503") }); len(got) != 1 {
+		t.Errorf("roles lost on a failed refresh: %v", got)
 	}
 }

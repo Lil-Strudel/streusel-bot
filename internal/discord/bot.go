@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,11 +70,12 @@ type Bot struct {
 	Tracker  *Tracker
 	Log      *slog.Logger
 
-	client  *dbot.Client
-	choices choiceStore
-	turns   turnLocks
-	up      bool
-	upMu    sync.Mutex
+	client   *dbot.Client
+	choices  choiceStore
+	turns    turnLocks
+	ownRoles roleCache
+	up       bool
+	upMu     sync.Mutex
 }
 
 // Open connects to Discord, registers the slash commands in the server and starts handling
@@ -650,9 +652,13 @@ func (b *Bot) onMessage(e *events.MessageCreate) {
 	if !isDM && m.GuildID.String() != b.Config.GuildID {
 		return
 	}
-	role, roleMentioned := b.ownRoleMention(m)
-	addressed := isDM || mentions(m, self) || roleMentioned
-	text := strings.TrimSpace(strings.NewReplacer("<@"+self.String()+">", "", "<@!"+self.String()+">", "", "<@&"+role+">", "").Replace(m.Content))
+	roles := b.mentionedOwnRoles(m)
+	addressed := isDM || mentions(m, self) || len(roles) > 0
+	strip := []string{"<@" + self.String() + ">", "", "<@!" + self.String() + ">", ""}
+	for _, r := range roles {
+		strip = append(strip, "<@&"+r+">", "")
+	}
+	text := strings.TrimSpace(strings.NewReplacer(strip...).Replace(m.Content))
 	if text == "" {
 		if addressed && m.Content == "" && len(m.Attachments) == 0 {
 			b.Log.Warn("message to Streusel arrived without content; is the Message Content intent enabled in the developer portal?", "channel", m.ChannelID)
@@ -672,19 +678,46 @@ func (b *Bot) isChatThread(channel snowflake.ID) bool {
 	return err == nil
 }
 
-// ownRoleMention finds a mention of the role Discord manages for this bot. Typing @Streusel
-// offers both the bot and that role, and people pick either.
-func (b *Bot) ownRoleMention(m dc.Message) (string, bool) {
-	if m.GuildID == nil {
-		return "", false
+// mentionedOwnRoles returns the mentioned roles that Streusel holds. Typing @Streusel offers
+// both the bot and a role of the same name, and people pick either.
+func (b *Bot) mentionedOwnRoles(m dc.Message) []string {
+	if m.GuildID == nil || len(m.MentionRoles) == 0 {
+		return nil
 	}
+	own := b.ownRoles.get(func() ([]snowflake.ID, error) {
+		me, err := b.client.Rest.GetMember(*m.GuildID, b.client.ApplicationID)
+		if err != nil {
+			return nil, err
+		}
+		return me.RoleIDs, nil
+	})
+	var out []string
 	for _, id := range m.MentionRoles {
-		r, ok := b.client.Caches.Role(*m.GuildID, id)
-		if ok && r.Tags != nil && r.Tags.BotID != nil && *r.Tags.BotID == b.client.ApplicationID {
-			return id.String(), true
+		if slices.Contains(own, id) {
+			out = append(out, id.String())
 		}
 	}
-	return "", false
+	return out
+}
+
+// roleCache keeps Streusel's own roles for a few minutes, so role mentions cost no REST call
+// per message. disgo's role cache is off unless its cache flags are set.
+type roleCache struct {
+	mu    sync.Mutex
+	roles []snowflake.ID
+	at    time.Time
+}
+
+func (c *roleCache) get(fetch func() ([]snowflake.ID, error)) []snowflake.ID {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.at) < 5*time.Minute {
+		return c.roles
+	}
+	if roles, err := fetch(); err == nil {
+		c.roles, c.at = roles, time.Now()
+	}
+	return c.roles
 }
 
 func mentions(m dc.Message, id snowflake.ID) bool {
