@@ -49,6 +49,7 @@ streusel serve                 run the bot
 streusel migrate               apply database migrations and exit
 streusel eval [flags]          score a model on the scripted conversations in evals/cases
 streusel epub-fix BOOK.epub '{"title":…,"authors":[…],"series":…,"position":…,"year":…,"language":…}'
+streusel library-fix [--apply]  run the metadata and cover checks over the whole library; dry run without --apply
 streusel version
 ```
 

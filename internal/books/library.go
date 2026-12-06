@@ -1,11 +1,14 @@
 package books
 
 import (
+	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Lil-Strudel/streusel-bot/internal/epub"
 )
@@ -46,4 +49,181 @@ func (s *Service) Owned(b SearchBook) string {
 		}
 	}
 	return ""
+}
+
+// LibraryResult is what FixLibrary did, or would do, to one epub.
+type LibraryResult struct {
+	Path    string
+	Skipped string // why the file was left alone
+	Note    string // how the file was matched, when not by its own title
+	Changes []FieldChange
+	Cover   string
+	Err     error
+}
+
+type FieldChange struct{ Field, From, To string }
+
+// FixLibrary runs the download job's metadata and cover checks over every ebook already in
+// the library. Each book is looked up in Shelfmark's metadata by its file name and author
+// folder; one that can't be found, or whose file names a different book, is left alone.
+// Without apply nothing is written. pause spaces out the metadata searches, which Shelfmark
+// forwards to Hardcover.
+func (s *Service) FixLibrary(ctx context.Context, apply bool, pause time.Duration, report func(LibraryResult)) error {
+	var files []string
+	err := filepath.WalkDir(s.LibraryRoot, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.EqualFold(filepath.Ext(p), ".epub") {
+			files = append(files, p)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	search := func(q string) ([]SearchBook, map[string]string, error) {
+		if err := sleep(ctx, pause); err != nil {
+			return nil, nil, err
+		}
+		raw, err := s.Shelfmark.Search(ctx, q, string(Ebook), 10)
+		if err != nil {
+			return nil, nil, err
+		}
+		var books []SearchBook
+		covers := map[string]string{}
+		for _, v := range raw {
+			b := ParseSearchBook(v)
+			books = append(books, b)
+			covers[b.ID] = str(field(v, "cover_url"))
+		}
+		return books, covers, nil
+	}
+	for _, p := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		report(s.fixLibraryFile(ctx, p, apply, search))
+	}
+	return nil
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+type searchFunc func(q string) ([]SearchBook, map[string]string, error)
+
+func (s *Service) fixLibraryFile(ctx context.Context, path string, apply bool, search searchFunc) LibraryResult {
+	rel, _ := filepath.Rel(s.LibraryRoot, path)
+	res := LibraryResult{Path: rel}
+	author := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+	title := fileSuffix.ReplaceAllString(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), "")
+
+	opf, err := epub.ReadOPF(path)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	before, err := epub.ReportOf(opf)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+
+	found, covers, err := search(title)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	m := MatchBook(found, title, author)
+	if m.Kind == NotFound {
+		if found, covers, err = search(title + " " + author); err != nil {
+			res.Err = err
+			return res
+		}
+		m = MatchBook(found, title, author)
+	}
+	if m.Kind == Choose {
+		for _, o := range m.Options {
+			if epub.Matches(epub.Report{Title: o.Title, Authors: o.Authors}, o.Title, []string{author}) {
+				m = Match{Kind: Found, Book: o}
+				break
+			}
+		}
+	}
+	if m.Kind != Found {
+		res.Skipped = "not found in the metadata"
+		return res
+	}
+	b := m.Book
+
+	cur := before
+	switch {
+	case epub.Matches(before, b.Title, b.Authors):
+	case epub.MatchesSwapped(before, b.Title, b.Authors):
+		cur.Title, cur.Authors = "", nil
+		res.Note = "its title and author were swapped"
+	default:
+		alt, _, err := search(before.Title)
+		if err != nil {
+			res.Err = err
+			return res
+		}
+		if before.Title == "" || !sameBookIn(alt, b) {
+			res.Skipped = fmt.Sprintf("the file names a different book: %q by %s", before.Title, strings.Join(before.Authors, ", "))
+			return res
+		}
+		res.Note = fmt.Sprintf("the file calls it %q", before.Title)
+	}
+
+	meta := reconcile(cur, epub.Meta{Title: b.Title, Authors: b.Authors, Series: b.SeriesName, Position: b.SeriesPosition,
+		Year: b.Year, Description: b.Description, Language: "en"})
+	fixed, err := epub.FixOPF(opf, meta)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	after, err := epub.ReportOf(fixed)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	res.Changes = reportChanges(before, after)
+	if apply && len(res.Changes) > 0 {
+		if _, err := epub.Fix(path, meta); err != nil {
+			res.Err = err
+			return res
+		}
+	}
+	if c := s.fixCover(ctx, rel, path, covers[b.ID], apply); c.replaced != "" {
+		res.Cover = fmt.Sprintf("cover replaced: it was %s, now %s", c.problem, c.replaced)
+	}
+	return res
+}
+
+func reportChanges(before, after epub.Report) []FieldChange {
+	desc := func(r epub.Report) string {
+		if r.HasDescription {
+			return "yes"
+		}
+		return "none"
+	}
+	var out []FieldChange
+	for _, f := range []FieldChange{
+		{"title", before.Title, after.Title},
+		{"authors", strings.Join(before.Authors, ", "), strings.Join(after.Authors, ", ")},
+		{"series", before.Series, after.Series},
+		{"series index", before.SeriesIndex, after.SeriesIndex},
+		{"year", strings.Join(before.Years, ", "), strings.Join(after.Years, ", ")},
+		{"language", strings.Join(before.Languages, ", "), strings.Join(after.Languages, ", ")},
+		{"description", desc(before), desc(after)},
+	} {
+		if f.From != f.To {
+			out = append(out, f)
+		}
+	}
+	return out
 }

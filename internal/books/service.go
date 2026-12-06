@@ -753,7 +753,11 @@ func (s *Service) stepFinish(ctx context.Context, req store.Request, st state) j
 // sameBookOtherTitle reports a file that names the requested book by another of its titles,
 // such as a US edition's: searching the file's own title finds the same book.
 func (s *Service) sameBookOtherTitle(ctx context.Context, req store.Request, report epub.Report, st state) bool {
-	if report.Title == "" || !epub.Matches(epub.Report{Title: report.Title, Authors: report.Authors}, report.Title, st.Authors) {
+	want := SearchBook{ID: req.BookID, Authors: st.Authors, SeriesName: str(st.Book["series_name"])}
+	if p, ok := num(st.Book["series_position"]); ok {
+		want.SeriesPosition = &p
+	}
+	if report.Title == "" || !epub.Matches(epub.Report{Title: report.Title, Authors: report.Authors}, report.Title, want.Authors) {
 		return false
 	}
 	raw, err := s.Shelfmark.Search(ctx, report.Title, string(st.ContentType), 10)
@@ -761,52 +765,91 @@ func (s *Service) sameBookOtherTitle(ctx context.Context, req store.Request, rep
 		s.Log.Warn("search the file's own title", "request_id", req.ID, "err", err)
 		return false
 	}
-	series := str(st.Book["series_name"])
-	position, hasPosition := num(st.Book["series_position"])
+	var found []SearchBook
 	for _, v := range raw {
-		b := ParseSearchBook(v)
-		if !epub.Matches(epub.Report{Title: b.Title, Authors: b.Authors}, b.Title, st.Authors) {
+		found = append(found, ParseSearchBook(v))
+	}
+	return sameBookIn(found, want)
+}
+
+// sameBookIn reports whether a search found want, by the same author: the same id, or the
+// same place in the same series.
+func sameBookIn(results []SearchBook, want SearchBook) bool {
+	for _, b := range results {
+		if !epub.Matches(epub.Report{Title: b.Title, Authors: b.Authors}, b.Title, want.Authors) {
 			continue
 		}
-		if b.ID != "" && b.ID == req.BookID {
+		if b.ID != "" && b.ID == want.ID {
 			return true
 		}
-		if series != "" && hasPosition && b.SeriesName == series && b.SeriesPosition != nil && *b.SeriesPosition == position {
+		if want.SeriesName != "" && want.SeriesPosition != nil && b.SeriesName == want.SeriesName &&
+			b.SeriesPosition != nil && *b.SeriesPosition == *want.SeriesPosition {
 			return true
 		}
 	}
 	return false
 }
 
-// checkCover keeps a good embedded cover and otherwise puts in the metadata cover, fetched
-// through Shelfmark's cover cache. It returns a note for the card, or "".
+// checkCover keeps a good embedded cover and otherwise puts in the metadata cover. It
+// returns a note for the card, or "".
 func (s *Service) checkCover(ctx context.Context, req store.Request, file string, st state) string {
+	return s.fixCover(ctx, req.ID, file, str(st.Book["cover_url"]), true).note()
+}
+
+// coverResult is what fixCover found and did.
+type coverResult struct {
+	problem  string // what was wrong with the cover, or "" when it is fine
+	replaced string // the size of the cover put in, or that would be with apply off
+	kept     string // why the cover stayed despite its problem
+}
+
+func (c coverResult) note() string {
+	switch {
+	case c.problem == "":
+		return ""
+	case c.replaced != "":
+		return "; cover replaced (it was " + c.problem + ")"
+	}
+	return "; cover " + c.problem + " and " + c.kept
+}
+
+// fixCover replaces a bad embedded cover with the metadata cover, fetched through
+// Shelfmark's cover cache, when that one is better. With apply off it changes nothing and
+// reports what it would do.
+func (s *Service) fixCover(ctx context.Context, logID, file, coverURL string, apply bool) coverResult {
 	cur, _, err := epub.ReadCover(file)
 	if err != nil {
-		s.Log.Warn("read cover", "request_id", req.ID, "err", err)
-		return ""
+		s.Log.Warn("read cover", "id", logID, "err", err)
+		return coverResult{}
 	}
-	problem := coverProblem(cur.Data)
-	if problem == "" {
-		return ""
+	r := coverResult{problem: coverProblem(cur.Data)}
+	if r.problem == "" {
+		return r
 	}
-	coverURL := str(st.Book["cover_url"])
 	if coverURL == "" {
-		return "; cover " + problem + " and the metadata has none"
+		r.kept = "the metadata has none"
+		return r
 	}
 	data, _, err := s.Shelfmark.Cover(ctx, coverURL)
 	if err != nil {
-		s.Log.Warn("fetch metadata cover", "request_id", req.ID, "err", err)
-		return "; cover " + problem + " and the metadata cover could not be fetched"
+		s.Log.Warn("fetch metadata cover", "id", logID, "err", err)
+		r.kept = "the metadata cover could not be fetched"
+		return r
 	}
 	if !betterCover(cur.Data, data) {
-		return "; cover " + problem + " and the metadata cover is " + coverProblem(data)
+		r.kept = "the metadata cover is " + coverProblem(data)
+		return r
 	}
-	if err := epub.SetCover(file, data, imageType(data)); err != nil {
-		s.Log.Warn("replace cover", "request_id", req.ID, "err", err)
-		return "; cover " + problem + " and replacing it failed"
+	if apply {
+		if err := epub.SetCover(file, data, imageType(data)); err != nil {
+			s.Log.Warn("replace cover", "id", logID, "err", err)
+			r.kept = "replacing it failed"
+			return r
+		}
 	}
-	return "; cover replaced (it was " + problem + ")"
+	w, h, _ := coverSize(data)
+	r.replaced = fmt.Sprintf("%d×%d", w, h)
+	return r
 }
 
 func metaFor(st state) epub.Meta {

@@ -4,18 +4,26 @@
 //	streusel migrate               apply database migrations and exit
 //	streusel eval [flags]          score a model provider on scripted conversations
 //	streusel epub-fix BOOK.epub '{"title": …}'   fix one epub's metadata by hand
+//	streusel library-fix [--apply]   run the metadata and cover checks over the whole library
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Lil-Strudel/streusel-bot/internal/app"
 	"github.com/Lil-Strudel/streusel-bot/internal/authz"
+	"github.com/Lil-Strudel/streusel-bot/internal/books"
+	"github.com/Lil-Strudel/streusel-bot/internal/clients/kavita"
+	"github.com/Lil-Strudel/streusel-bot/internal/clients/shelfmark"
 	"github.com/Lil-Strudel/streusel-bot/internal/config"
 	"github.com/Lil-Strudel/streusel-bot/internal/discord"
 	"github.com/Lil-Strudel/streusel-bot/internal/epub"
@@ -28,7 +36,7 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: streusel serve | migrate | eval | epub-fix BOOK.epub META_JSON | version")
+		fmt.Fprintln(os.Stderr, "usage: streusel serve | migrate | eval | epub-fix BOOK.epub META_JSON | library-fix [--apply] | version")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -43,6 +51,8 @@ func main() {
 		err = eval.Main(ctx, os.Args[2:])
 	case "epub-fix":
 		err = epubFix(os.Args[2:])
+	case "library-fix":
+		err = libraryFix(ctx, os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	default:
@@ -112,5 +122,77 @@ func epubFix(args []string) error {
 		return err
 	}
 	fmt.Print(r)
+	return nil
+}
+
+// libraryFix runs the download job's metadata and cover checks over the books already in the
+// library. It only reports unless --apply is given, then asks Kavita to rescan.
+func libraryFix(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("library-fix", flag.ContinueOnError)
+	apply := fs.Bool("apply", false, "write the changes; without it nothing is changed")
+	pause := fs.Duration("pause", 400*time.Millisecond, "wait between metadata searches")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	shelf, err := shelfmark.New(cfg.Apps.ShelfmarkURL, cfg.Creds.Shelfmark, nil)
+	if err != nil {
+		return err
+	}
+	svc := &books.Service{Shelfmark: shelf, LibraryRoot: cfg.LibraryRoot,
+		Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
+
+	label, verb := "would", "would change"
+	if *apply {
+		label, verb = "changed", "changed"
+	}
+	var files, changed, covers, skipped, failed int
+	err = svc.FixLibrary(ctx, *apply, *pause, func(r books.LibraryResult) {
+		files++
+		switch {
+		case r.Err != nil:
+			failed++
+			fmt.Printf("error    %s: %v\n", r.Path, r.Err)
+			return
+		case r.Skipped != "":
+			skipped++
+			fmt.Printf("skipped  %s: %s\n", r.Path, r.Skipped)
+			return
+		case len(r.Changes) == 0 && r.Cover == "":
+			return
+		}
+		var parts []string
+		for _, c := range r.Changes {
+			parts = append(parts, fmt.Sprintf("%s %q → %q", c.Field, c.From, c.To))
+		}
+		if len(r.Changes) > 0 {
+			changed++
+		}
+		if r.Cover != "" {
+			covers++
+			parts = append(parts, r.Cover)
+		}
+		if r.Note != "" {
+			parts = append(parts, "("+r.Note+")")
+		}
+		fmt.Printf("%-8s %s: %s\n", label, r.Path, strings.Join(parts, "; "))
+	})
+	fmt.Printf("\n%d epubs: %s metadata of %d and the cover of %d; %d skipped, %d errors\n", files, verb, changed, covers, skipped, failed)
+	if err != nil {
+		return err
+	}
+	if *apply && changed+covers > 0 && cfg.Creds.Kavita != "" {
+		kav, err := kavita.New(cfg.Apps.KavitaURL, cfg.Creds.Kavita, nil)
+		if err == nil {
+			err = kav.Scan(ctx, cfg.KavitaBookLibrary)
+		}
+		if err != nil {
+			return fmt.Errorf("files changed, but the Kavita scan failed: %w", err)
+		}
+		fmt.Println("Kavita rescan started")
+	}
 	return nil
 }
