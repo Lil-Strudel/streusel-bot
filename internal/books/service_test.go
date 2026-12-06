@@ -30,6 +30,8 @@ type fakeShelfmark struct {
 	downloads []map[string]any
 	cancels   []string
 	refuse    map[string]bool
+	cover     []byte
+	coverURLs []string
 	// afterCancel replaces the scripted queue states once something is cancelled.
 	afterCancel []shelfmark.Status
 }
@@ -59,6 +61,14 @@ func (f *fakeShelfmark) Status(context.Context) (shelfmark.Status, error) {
 
 func (f *fakeShelfmark) Search(_ context.Context, q, _ string, _ int) ([]any, error) {
 	return f.search[q], nil
+}
+
+func (f *fakeShelfmark) Cover(_ context.Context, u string) ([]byte, string, error) {
+	f.coverURLs = append(f.coverURLs, u)
+	if f.cover == nil {
+		return nil, "", errors.New("no cover")
+	}
+	return f.cover, "image/jpeg", nil
 }
 
 func (f *fakeShelfmark) Releases(context.Context, string, string) (map[string]any, []any, error) {
@@ -110,6 +120,11 @@ func newHarness(t *testing.T, sm *fakeShelfmark) *harness {
 		Now:         func() time.Time { return h.clock },
 	}
 	return h
+}
+
+func (h *harness) get(ctx context.Context, c authz.Caller, ids []string, f ContentType, lang string, ov Overrides) ([]store.Request, error) {
+	res, err := h.svc.Get(ctx, c, ids, f, lang, ov)
+	return res.Requests, err
 }
 
 // run drives every pending book job to completion, advancing the clock 30s per step.
@@ -191,7 +206,7 @@ func TestHappyPathFixesMetadata(t *testing.T) {
 	sm := hailMary()
 	h := newHarness(t, sm)
 	path := filepath.Join(h.root, "Andy Weir", "Project Hail Mary (2021)", "Project Hail Mary.epub")
-	writeEpub(t, path, "Project.Hail.Mary.2021.RETAIL", "Andy Weir")
+	sm.cover = testJPEG(t, 600, 900)
 	sm.inspect = func(map[string]any) map[string]any {
 		return map[string]any{"inspected": true, "files": []any{map[string]any{"path": "Project Hail Mary.epub"}}, "plan": map[string]any{"is_pack": false}}
 	}
@@ -201,10 +216,11 @@ func TestHappyPathFixesMetadata(t *testing.T) {
 	if err != nil || res.Kind != "found" || res.Book.ID != "hc-1" {
 		t.Fatalf("find = %+v, %v", res, err)
 	}
-	reqs, err := h.svc.Get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	reqs, err := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
 	if err != nil || len(reqs) != 1 {
 		t.Fatalf("get = %+v, %v", reqs, err)
 	}
+	writeEpub(t, path, "Project.Hail.Mary.2021.RETAIL", "Andy Weir")
 	// The download is set up after the first queue call, so the fake's queue changes with it.
 	taskID := "$LAST"
 	sm.statuses = []shelfmark.Status{
@@ -215,8 +231,11 @@ func TestHappyPathFixesMetadata(t *testing.T) {
 	h.run()
 
 	r := h.request(reqs[0].ID)
-	if r.Stage != store.StageAvailable || r.Detail != "Downloaded; metadata fixed" {
+	if r.Stage != store.StageAvailable || r.Detail != "Downloaded; metadata fixed; cover replaced (it was missing)" {
 		t.Fatalf("request = %+v", r)
+	}
+	if c, ok, _ := epub.ReadCover(path); !ok || coverProblem(c.Data) != "" {
+		t.Errorf("cover not put in: %+v", c.Name)
 	}
 	if len(sm.downloads) != 1 {
 		t.Fatalf("downloads = %d", len(sm.downloads))
@@ -257,7 +276,7 @@ func TestSameTitleTwoAuthorsAsks(t *testing.T) {
 
 func TestUnknownIDRefused(t *testing.T) {
 	h := newHarness(t, &fakeShelfmark{})
-	_, err := h.svc.Get(context.Background(), friend, []string{"made-up"}, Ebook, "", Overrides{})
+	_, err := h.get(context.Background(), friend, []string{"made-up"}, Ebook, "", Overrides{})
 	if !errors.Is(err, ErrUnknownBook) {
 		t.Fatalf("err = %v", err)
 	}
@@ -283,7 +302,7 @@ func TestNoOKReleaseAsksAndGuardsPicks(t *testing.T) {
 	h := newHarness(t, sm)
 	ctx := context.Background()
 	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
-	reqs, _ := h.svc.Get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	reqs, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
 	h.run()
 	r := h.request(reqs[0].ID)
 	if r.Stage != store.StageNeedsChoice || len(sm.downloads) != 0 {
@@ -333,7 +352,7 @@ func TestStuckTorrentFallsBackToUsenet(t *testing.T) {
 	h := newHarness(t, sm)
 	ctx := context.Background()
 	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Audiobook})
-	reqs, err := h.svc.Get(ctx, friend, []string{"hc-1"}, Audiobook, "", Overrides{})
+	reqs, err := h.get(ctx, friend, []string{"hc-1"}, Audiobook, "", Overrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +382,7 @@ func TestWrongBookIsReportedNotFixed(t *testing.T) {
 	before, _ := os.ReadFile(path)
 	ctx := context.Background()
 	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
-	reqs, _ := h.svc.Get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	reqs, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
 	sm.statuses = []shelfmark.Status{{}, {"complete": {"$LAST": {Title: "Project Hail Mary", DownloadPath: path}}}}
 	h.run()
 	r := h.request(reqs[0].ID)
@@ -384,7 +403,7 @@ func TestPathOutsideLibraryIsNotTouched(t *testing.T) {
 	before, _ := os.ReadFile(outside)
 	ctx := context.Background()
 	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
-	reqs, _ := h.svc.Get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	reqs, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
 	sm.statuses = []shelfmark.Status{{}, {"complete": {"$LAST": {Title: "Project Hail Mary", DownloadPath: outside}}}}
 	h.run()
 	if r := h.request(reqs[0].ID); !strings.Contains(r.Detail, "metadata not fixed") {
@@ -400,8 +419,8 @@ func TestDuplicateRequestReusesExisting(t *testing.T) {
 	h := newHarness(t, hailMary())
 	ctx := context.Background()
 	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
-	a, _ := h.svc.Get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
-	b, _ := h.svc.Get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	a, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	b, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
 	if a[0].ID != b[0].ID {
 		t.Fatal("second request started a second download")
 	}

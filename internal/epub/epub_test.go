@@ -274,6 +274,9 @@ func TestMatchesSeriesPrefix(t *testing.T) {
 		{"The Lord of the Rings 3 – The Return of the King", "The Two Towers", false},
 		{"Before the Storm", "Storm", false},
 		{"Last-Minute Plans", "Minute Plans", false},
+		{"The Lord of the Rings 3 - The Return of the King", "The Lord of the Rings", false},
+		{"The Hobbit, or There and Back Again", "The Hobbit", true},
+		{"The.Lord.of.the.Rings.1954.RETAIL", "The Lord of the Rings", true},
 	} {
 		r := Report{Title: tc.have, Authors: []string{"J. R. R. Tolkien"}}
 		if got := Matches(r, tc.want, tolkien); got != tc.ok {

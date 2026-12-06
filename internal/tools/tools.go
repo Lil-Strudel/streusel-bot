@@ -24,7 +24,9 @@ type MediaService interface {
 
 type BookService interface {
 	Find(ctx context.Context, a books.FindArgs) (books.FindResult, error)
-	Get(ctx context.Context, c authz.Caller, ids []string, format books.ContentType, language string, ov books.Overrides) ([]store.Request, error)
+	Get(ctx context.Context, c authz.Caller, ids []string, format books.ContentType, language string, ov books.Overrides) (books.GetResult, error)
+	// Owned returns where the library already has an ebook, or "".
+	Owned(b books.SearchBook) string
 	Cancel(ctx context.Context, r store.Request) error
 }
 
@@ -216,6 +218,7 @@ func (t findBook) Run(ctx context.Context, c Call) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	owned := func(b books.SearchBook) bool { return format == books.Ebook && t.Books.Owned(b) != "" }
 	get := func(ids ...string) json.RawMessage {
 		m := map[string]any{"book_ids": ids, "format": a.Format}
 		if a.Language != "" {
@@ -238,6 +241,9 @@ func (t findBook) Run(ctx context.Context, c Call) (Result, error) {
 		if b.SeriesName != "" && b.SeriesPosition != nil {
 			s += fmt.Sprintf(" · %s #%g", clean(b.SeriesName, 60), *b.SeriesPosition)
 		}
+		if owned(b) {
+			s += " · already in the library"
+		}
 		return s
 	}
 	switch res.Kind {
@@ -255,38 +261,35 @@ func (t findBook) Run(ctx context.Context, c Call) (Result, error) {
 		return Result{Text: "Different authors wrote a book with this title; the user must pick one from the cards:\n" + strings.Join(lines, "\n"), View: ch}, nil
 	case "series":
 		view := Series{Name: res.Series[0].SeriesName}
-		var lines, ids []string
+		var lines, missing []string
 		for _, b := range res.Series {
 			view.Books = append(view.Books, option(b))
 			lines = append(lines, line(b))
-			ids = append(ids, b.ID)
+			if !owned(b) {
+				missing = append(missing, b.ID)
+			}
 		}
-		view.GetAll = Option{Label: fmt.Sprintf("Get all %d", len(ids)), Tool: "get_book", Args: get(ids...)}
 		text := "The series in reading order:\n" + strings.Join(lines, "\n")
-		if omnibus := omnibusIn(res.Series); omnibus != "" {
-			text += fmt.Sprintf("\nThe book titled %q has the series' own name, so it may be a one-volume edition of the whole series rather than book 1. "+
-				"Search for book 1 by its own title before getting it, and don't get both unless the user wants the one-volume edition.", clean(omnibus, 80))
+		if o := res.Omnibus; o != nil {
+			text += fmt.Sprintf("\nLeft out [book:%s] %s, a one-volume edition of the whole series. ", o.ID, clean(o.Title, 80))
+			if len(res.Series) > 0 && res.Series[0].SeriesPosition != nil && *res.Series[0].SeriesPosition > 1 {
+				text += "Book 1 wasn't found under its own title: search for it by title with scope book. "
+			}
+			text += "Only get the one-volume edition if the user asks for it."
 		}
-		return Result{Text: text + "\nIf the user asked for the whole series, call get_book with all the ids; otherwise they can press Get all or pick books.", View: view}, nil
+		switch {
+		case len(missing) == 0:
+			return Result{Text: text + "\nThe library already has every one of these, so there is nothing to get. Tell the user.", View: view}, nil
+		case len(missing) < len(res.Series):
+			text += "\nGet only the ones not already in the library."
+		}
+		view.GetAll = Option{Label: fmt.Sprintf("Get all %d", len(missing)), Tool: "get_book", Args: get(missing...)}
+		return Result{Text: text + "\nIf the user asked for the whole series, call get_book with those ids; otherwise they can press Get all or pick books.", View: view}, nil
 	}
 	return Result{
 		Text: "Found:\n" + line(res.Book) + "\nCall get_book with this id when the user wants it.",
 		View: Choice{Prompt: "Is this the one?", Options: []Option{option(res.Book)}},
 	}, nil
-}
-
-// omnibusIn returns the title of a series book named after the series itself, which
-// metadata sources often list as book 1 in place of the real first book.
-func omnibusIn(series []books.SearchBook) string {
-	if len(series) < 2 {
-		return ""
-	}
-	for _, b := range series {
-		if strings.EqualFold(strings.TrimSpace(b.Title), strings.TrimSpace(b.SeriesName)) {
-			return b.Title
-		}
-	}
-	return ""
 }
 
 // progressNote tells the model where the user follows a request's progress.
@@ -303,7 +306,7 @@ type getBook struct{ Deps }
 
 func (getBook) Name() string { return "get_book" }
 func (getBook) Description() string {
-	return `Download books found by find_book. Picks a safe release, downloads it and fixes the epub's metadata automatically. Example: {"book_ids": ["423"], "format": "ebook"}`
+	return `Download books found by find_book. Picks a safe release, downloads it and fixes the epub's metadata and cover automatically. Ebooks the library already has are skipped; set redownload only if the user asks for a fresh copy anyway. Example: {"book_ids": ["423"], "format": "ebook"}`
 }
 func (getBook) Schema() string {
 	return `{"type":"object","properties":{
@@ -312,18 +315,20 @@ func (getBook) Schema() string {
 		"language":{"type":"string"},
 		"series":{"type":"string","description":"Only if the user corrected the series name"},
 		"position":{"type":"number","description":"Only if the user corrected the number in the series"},
-		"year":{"type":"string","description":"Only if the user corrected the year"}},
+		"year":{"type":"string","description":"Only if the user corrected the year"},
+		"redownload":{"type":"boolean","description":"Only if the user wants a fresh copy of an ebook the library already has"}},
 		"required":["book_ids","format"],"additionalProperties":false}`
 }
 
 func (t getBook) Run(ctx context.Context, c Call) (Result, error) {
 	var a struct {
-		BookIDs  []string `json:"book_ids"`
-		Format   string   `json:"format"`
-		Language string   `json:"language"`
-		Series   string   `json:"series"`
-		Position *float64 `json:"position"`
-		Year     string   `json:"year"`
+		BookIDs    []string `json:"book_ids"`
+		Format     string   `json:"format"`
+		Language   string   `json:"language"`
+		Series     string   `json:"series"`
+		Position   *float64 `json:"position"`
+		Year       string   `json:"year"`
+		Redownload bool     `json:"redownload"`
 	}
 	if err := decode(c.Args, &a); err != nil {
 		return Result{}, err
@@ -340,14 +345,29 @@ func (t getBook) Run(ctx context.Context, c Call) (Result, error) {
 	if len(a.BookIDs) > 1 && (a.Series != "" || a.Position != nil || a.Year != "") {
 		return Result{}, &ValidationError{"series, position and year corrections apply to one book at a time"}
 	}
-	reqs, err := t.Books.Get(ctx, c.Caller, a.BookIDs, books.ContentType(a.Format), a.Language,
-		books.Overrides{Series: a.Series, Position: a.Position, Year: a.Year})
+	got, err := t.Books.Get(ctx, c.Caller, a.BookIDs, books.ContentType(a.Format), a.Language,
+		books.Overrides{Series: a.Series, Position: a.Position, Year: a.Year, Redownload: a.Redownload})
 	if err != nil {
 		return Result{}, err
+	}
+	reqs := got.Requests
+	var owned []string
+	for _, o := range got.Owned {
+		owned = append(owned, clean(o.Title, 80))
+	}
+	ownedText := ""
+	if len(owned) > 0 {
+		ownedText = "Already in the library, so not downloaded again: " + strings.Join(owned, ", ") + "."
+	}
+	if len(reqs) == 0 {
+		return Result{Text: ownedText}, nil
 	}
 	var lines []string
 	for _, r := range reqs {
 		lines = append(lines, "- "+describe(r))
+	}
+	if ownedText != "" {
+		lines = append(lines, ownedText)
 	}
 	return Result{
 		Text: "Started:\n" + strings.Join(lines, "\n") + "\n" + progressNote(c),

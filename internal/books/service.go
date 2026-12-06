@@ -28,6 +28,7 @@ type Shelfmark interface {
 	Inspect(ctx context.Context, payload map[string]any) (map[string]any, error)
 	Download(ctx context.Context, payload map[string]any) error
 	Cancel(ctx context.Context, id string) error
+	Cover(ctx context.Context, coverURL string) ([]byte, string, error)
 }
 
 type Scanner interface {
@@ -78,6 +79,8 @@ type FindResult struct {
 	Book    SearchBook
 	Options []SearchBook
 	Series  []SearchBook
+	// Omnibus is a one-volume edition of the whole series, left out of Series.
+	Omnibus *SearchBook
 }
 
 // Find searches by title only, so look-alikes come back too and the release check can
@@ -132,13 +135,50 @@ func (s *Service) findSeries(ctx context.Context, a FindArgs) (FindResult, error
 			if err != nil {
 				return FindResult{}, err
 			}
-			books = SeriesBooks(append(found, more...), m.Book.SeriesName, a.Author)
+			found = append(found, more...)
+			books = SeriesBooks(found, m.Book.SeriesName, a.Author)
 		}
 	}
 	if len(books) == 0 {
 		return FindResult{Kind: "not_found"}, nil
 	}
-	return FindResult{Kind: "series", Series: books}, nil
+	books, omnibus := splitOmnibus(books, found)
+	return FindResult{Kind: "series", Series: books, Omnibus: omnibus}, nil
+}
+
+func isOmnibus(b SearchBook) bool {
+	return b.SeriesName != "" && strings.Join(dropArticle(words(b.Title)), " ") == strings.Join(dropArticle(words(b.SeriesName)), " ")
+}
+
+// splitOmnibus takes out a book named after its own series: metadata often lists the
+// one-volume edition of the whole series as book 1. A real book at the same position among
+// the search results takes its place.
+func splitOmnibus(series, results []SearchBook) ([]SearchBook, *SearchBook) {
+	if len(series) < 2 {
+		return series, nil
+	}
+	var out []SearchBook
+	var omnibus *SearchBook
+	for _, b := range series {
+		if !isOmnibus(b) {
+			out = append(out, b)
+			continue
+		}
+		o := b
+		omnibus = &o
+		for _, r := range results {
+			if r.SeriesPosition != nil && *r.SeriesPosition == *b.SeriesPosition && r.SeriesName == b.SeriesName &&
+				!isOmnibus(r) && !isExcluded(r.Title, "") && sameAuthors(r, b) {
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	return out, omnibus
+}
+
+func sameAuthors(a, b SearchBook) bool {
+	return epub.Matches(epub.Report{Title: a.Title, Authors: a.Authors}, a.Title, b.Authors)
 }
 
 type Overrides struct {
@@ -146,6 +186,19 @@ type Overrides struct {
 	Series   string   `json:"series,omitempty"`
 	Position *float64 `json:"position,omitempty"`
 	Year     string   `json:"year,omitempty"`
+	// Redownload fetches an ebook even though the library already has it.
+	Redownload bool `json:"redownload,omitempty"`
+}
+
+// GetResult is what Get started, and which ebooks it skipped because the library has them.
+type GetResult struct {
+	Requests []store.Request
+	Owned    []OwnedBook
+}
+
+type OwnedBook struct {
+	Title string
+	Path  string
 }
 
 // ErrUnknownBook means the id did not come from a recent search.
@@ -153,7 +206,7 @@ var ErrUnknownBook = errors.New("unknown book id; search for the book first")
 
 // Get starts a download job for each book. Only ids a recent Find returned are accepted, so
 // a made-up id cannot start a download.
-func (s *Service) Get(ctx context.Context, c authz.Caller, ids []string, format ContentType, language string, ov Overrides) ([]store.Request, error) {
+func (s *Service) Get(ctx context.Context, c authz.Caller, ids []string, format ContentType, language string, ov Overrides) (GetResult, error) {
 	if language == "" {
 		language = "en"
 	}
@@ -167,14 +220,21 @@ func (s *Service) Get(ctx context.Context, c authz.Caller, ids []string, format 
 	}
 	var picks []pick
 	var existing []store.Request
+	var owned []OwnedBook
 	for _, id := range ids {
 		e, ok := s.cache.get(id, format)
 		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrUnknownBook, id)
+			return GetResult{}, fmt.Errorf("%w: %s", ErrUnknownBook, id)
+		}
+		if format == Ebook && !ov.Redownload {
+			if path := s.Owned(e.book); path != "" {
+				owned = append(owned, OwnedBook{Title: e.book.Title, Path: path})
+				continue
+			}
 		}
 		open, err := s.Store.FindRequests(ctx, store.RequestFilter{Kind: kind, Title: e.book.Title})
 		if err != nil {
-			return nil, err
+			return GetResult{}, err
 		}
 		dup := false
 		for _, r := range open {
@@ -188,10 +248,10 @@ func (s *Service) Get(ctx context.Context, c authz.Caller, ids []string, format 
 		}
 	}
 	if len(picks) == 0 {
-		return existing, nil
+		return GetResult{Requests: existing, Owned: owned}, nil
 	}
 	if err := s.Budget.ReserveBookJobs(ctx, c, len(picks)); err != nil {
-		return nil, err
+		return GetResult{}, err
 	}
 	out := existing
 	for _, p := range picks {
@@ -199,7 +259,7 @@ func (s *Service) Get(ctx context.Context, c authz.Caller, ids []string, format 
 			PosterURL: p.book.CoverURL, BookID: p.book.ID, Stage: StageFor("search"), App: "Shelfmark", Detail: "Looking for downloads",
 			Thread: store.Thread{ChannelID: c.ThreadParentID, ThreadID: c.ThreadID}}
 		if err := s.Store.CreateRequest(ctx, &r); err != nil {
-			return nil, err
+			return GetResult{}, err
 		}
 		st := state{Step: "releases", ContentType: format, Language: language, Overrides: ov, Search: p.entry.search,
 			Title: p.book.Title, Authors: p.book.Authors}
@@ -208,12 +268,12 @@ func (s *Service) Get(ctx context.Context, c authz.Caller, ids []string, format 
 		}
 		payload, _ := json.Marshal(st)
 		if _, err := s.Store.EnqueueJob(ctx, store.Job{Kind: JobKind, RequestID: r.ID, Payload: payload}); err != nil {
-			return nil, err
+			return GetResult{}, err
 		}
 		s.notify(ctx, r)
 		out = append(out, r)
 	}
-	return out, nil
+	return GetResult{Requests: out, Owned: owned}, nil
 }
 
 // StageFor maps a job step to the stage shown on the card.
@@ -669,11 +729,46 @@ func (s *Service) stepFinish(ctx context.Context, req store.Request, st state) j
 		s.complete(ctx, req, "Downloaded; metadata not fixed: "+short(err.Error()))
 		return jobs.Finish()
 	}
+	cover := s.checkCover(ctx, req, real, st)
 	if s.Kavita != nil {
 		s.Kavita.Trigger()
 	}
-	s.complete(ctx, req, "Downloaded; metadata fixed")
+	s.complete(ctx, req, "Downloaded; metadata fixed"+cover)
 	return jobs.Finish()
+}
+
+// checkCover keeps a good embedded cover and otherwise puts in the metadata cover, fetched
+// through Shelfmark's cover cache. It returns a note for the card, or "".
+func (s *Service) checkCover(ctx context.Context, req store.Request, file string, st state) string {
+	cur, _, err := epub.ReadCover(file)
+	if err != nil {
+		s.Log.Warn("read cover", "request_id", req.ID, "err", err)
+		return ""
+	}
+	problem := coverProblem(cur.Data)
+	if problem == "" {
+		return ""
+	}
+	coverURL := str(st.Book["cover_url"])
+	if coverURL == "" {
+		return "; cover " + problem + " and the metadata has none"
+	}
+	data, _, err := s.Shelfmark.Cover(ctx, coverURL)
+	if err != nil {
+		s.Log.Warn("fetch metadata cover", "request_id", req.ID, "err", err)
+		return "; cover " + problem + " and the metadata cover could not be fetched"
+	}
+	// Any readable picture beats none; otherwise the replacement must itself be good.
+	replacement := coverProblem(data)
+	nothingToKeep := problem == "missing" || problem == "unreadable"
+	if replacement != "" && !(nothingToKeep && replacement != "unreadable" && replacement != "missing") {
+		return "; cover " + problem + " and the metadata cover is " + replacement
+	}
+	if err := epub.SetCover(file, data, imageType(data)); err != nil {
+		s.Log.Warn("replace cover", "request_id", req.ID, "err", err)
+		return "; cover " + problem + " and replacing it failed"
+	}
+	return "; cover replaced (it was " + problem + ")"
 }
 
 func metaFor(st state) epub.Meta {

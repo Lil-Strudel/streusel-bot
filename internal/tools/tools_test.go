@@ -42,18 +42,26 @@ func (f *fakeMedia) BlocklistAndSearch(context.Context, store.Request) (string, 
 }
 func (f *fakeMedia) SearchAgain(context.Context, store.Request) (string, error) { return "ok", nil }
 
-type fakeBooks struct{ find books.FindResult }
+type fakeBooks struct {
+	find  books.FindResult
+	owned map[string]string
+}
 
 func (f *fakeBooks) Find(context.Context, books.FindArgs) (books.FindResult, error) {
 	return f.find, nil
 }
-func (f *fakeBooks) Get(_ context.Context, _ authz.Caller, ids []string, _ books.ContentType, _ string, _ books.Overrides) ([]store.Request, error) {
-	var out []store.Request
+func (f *fakeBooks) Get(_ context.Context, _ authz.Caller, ids []string, _ books.ContentType, _ string, ov books.Overrides) (books.GetResult, error) {
+	var res books.GetResult
 	for _, id := range ids {
-		out = append(out, store.Request{ID: "b-" + id, Kind: store.Book, Title: "Book " + id, Stage: store.StageSearching})
+		if f.owned[id] != "" && !ov.Redownload {
+			res.Owned = append(res.Owned, books.OwnedBook{Title: "Book " + id, Path: f.owned[id]})
+			continue
+		}
+		res.Requests = append(res.Requests, store.Request{ID: "b-" + id, Kind: store.Book, Title: "Book " + id, Stage: store.StageSearching})
 	}
-	return out, nil
+	return res, nil
 }
+func (f *fakeBooks) Owned(b books.SearchBook) string             { return f.owned[b.ID] }
 func (f *fakeBooks) Cancel(context.Context, store.Request) error { return nil }
 
 func setup() (*Registry, *fakeMedia, *fakeBooks, *store.Mem, Deps) {
@@ -241,21 +249,66 @@ func TestAdminActionNeedsConfirm(t *testing.T) {
 	}
 }
 
-func TestFindBookFlagsAnOmnibusAsBookOne(t *testing.T) {
+func TestFindBookExplainsALeftOutOmnibus(t *testing.T) {
+	r, _, b, _, _ := setup()
+	p2, p3 := 2.0, 3.0
+	b.find = books.FindResult{Kind: "series",
+		Series: []books.SearchBook{
+			{ID: "2", Title: "The Two Towers", Authors: []string{"J.R.R. Tolkien"}, SeriesName: "The Lord of the Rings", SeriesPosition: &p2},
+			{ID: "3", Title: "The Return of the King", Authors: []string{"J.R.R. Tolkien"}, SeriesName: "The Lord of the Rings", SeriesPosition: &p3},
+		},
+		Omnibus: &books.SearchBook{ID: "1", Title: "The Lord of the Rings"},
+	}
+	res, _ := run(r, "find_book", friend, `{"title":"The Lord of the Rings","format":"ebook","scope":"series"}`)
+	if !strings.Contains(res.Text, "one-volume edition") || !strings.Contains(res.Text, "Book 1 wasn't found") {
+		t.Errorf("omnibus not explained: %s", res.Text)
+	}
+}
+
+func TestFindBookLeavesOwnedBooksOutOfGetAll(t *testing.T) {
 	r, _, b, _, _ := setup()
 	p1, p2 := 1.0, 2.0
 	b.find = books.FindResult{Kind: "series", Series: []books.SearchBook{
-		{ID: "1", Title: "The Lord of the Rings", Authors: []string{"J.R.R. Tolkien"}, SeriesName: "The Lord of the Rings", SeriesPosition: &p1},
-		{ID: "2", Title: "The Two Towers", Authors: []string{"J.R.R. Tolkien"}, SeriesName: "The Lord of the Rings", SeriesPosition: &p2},
+		{ID: "1", Title: "The Fellowship of the Ring", SeriesName: "The Lord of the Rings", SeriesPosition: &p1},
+		{ID: "2", Title: "The Two Towers", SeriesName: "The Lord of the Rings", SeriesPosition: &p2},
 	}}
+	b.owned = map[string]string{"1": "J.R.R. Tolkien/The Lord of the Rings/The Fellowship of the Ring (1954).epub"}
 	res, _ := run(r, "find_book", friend, `{"title":"The Lord of the Rings","format":"ebook","scope":"series"}`)
-	if !strings.Contains(res.Text, "one-volume edition") {
-		t.Errorf("omnibus not flagged: %s", res.Text)
+	var a struct {
+		BookIDs []string `json:"book_ids"`
 	}
-	b.find.Series[0].Title = "The Fellowship of the Ring"
+	json.Unmarshal(res.View.(Series).GetAll.Args, &a)
+	if len(a.BookIDs) != 1 || a.BookIDs[0] != "2" || !strings.Contains(res.Text, "Fellowship of the Ring by  · The Lord of the Rings #1 · already in the library") {
+		t.Errorf("ids = %v, text = %s", a.BookIDs, res.Text)
+	}
+
+	res, _ = run(r, "find_book", friend, `{"title":"The Lord of the Rings","format":"audiobook","scope":"series"}`)
+	json.Unmarshal(res.View.(Series).GetAll.Args, &a)
+	if len(a.BookIDs) != 2 {
+		t.Errorf("an owned ebook was left out of an audiobook series: %v", a.BookIDs)
+	}
+
+	b.owned["2"] = "J.R.R. Tolkien/The Lord of the Rings/The Two Towers (1954).epub"
 	res, _ = run(r, "find_book", friend, `{"title":"The Lord of the Rings","format":"ebook","scope":"series"}`)
-	if strings.Contains(res.Text, "one-volume edition") {
-		t.Errorf("flagged a normal series: %s", res.Text)
+	if res.View.(Series).GetAll.Tool != "" || !strings.Contains(res.Text, "nothing to get") {
+		t.Errorf("all owned: getAll = %+v, text = %s", res.View.(Series).GetAll, res.Text)
+	}
+}
+
+func TestGetBookReportsOwnedBooks(t *testing.T) {
+	r, _, b, _, _ := setup()
+	b.owned = map[string]string{"1": "a/b.epub"}
+	res, err := run(r, "get_book", friend, `{"book_ids":["1"],"format":"ebook"}`)
+	if err != nil || res.View != nil || !strings.Contains(res.Text, "Already in the library") {
+		t.Fatalf("all owned: %+v, %v", res, err)
+	}
+	res, _ = run(r, "get_book", friend, `{"book_ids":["1","2"],"format":"ebook"}`)
+	if len(res.View.(Started).Requests) != 1 || !strings.Contains(res.Text, "Already in the library, so not downloaded again: Book 1") {
+		t.Errorf("mixed: %+v", res)
+	}
+	res, _ = run(r, "get_book", friend, `{"book_ids":["1"],"format":"ebook","redownload":true}`)
+	if len(res.View.(Started).Requests) != 1 {
+		t.Errorf("redownload ignored: %+v", res)
 	}
 }
 

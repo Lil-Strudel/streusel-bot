@@ -24,6 +24,7 @@ var routes = []httpx.Route{
 	{Method: http.MethodPost, Path: "/api/releases/inspect"},
 	{Method: http.MethodPost, Path: "/api/releases/download"},
 	{Method: http.MethodDelete, Path: "/api/download/{}/cancel"},
+	{Method: http.MethodGet, Path: "/api/covers/{}"},
 }
 
 type Client struct {
@@ -191,6 +192,23 @@ func (c *Client) Cancel(ctx context.Context, id string) error {
 }
 
 // Ping checks the key by reading the queue.
+// Cover fetches a cover through Shelfmark's cover cache. coverURL is the relative
+// /api/covers/<id>?url=… path its metadata search returns; Streusel can't reach the original
+// hosts itself.
+func (c *Client) Cover(ctx context.Context, coverURL string) ([]byte, string, error) {
+	u, err := url.Parse(coverURL)
+	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(u.Path, "/api/covers/") {
+		return nil, "", fmt.Errorf("shelfmark: %q is not a cover cache path", coverURL)
+	}
+	var data []byte
+	resp, err := c.c.DoRaw(ctx, httpx.Request{Method: http.MethodGet, Path: u.Path, Query: u.Query(),
+		Header: http.Header{"Accept": {"image/*"}}}, &data)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, resp.Header.Get("Content-Type"), nil
+}
+
 func (c *Client) Ping(ctx context.Context) error {
 	_, err := c.Status(ctx)
 	return err

@@ -102,7 +102,8 @@ type Request struct {
 	Header http.Header
 }
 
-// Do performs the request and decodes a JSON answer into out, when out is not nil.
+// Do performs the request and decodes a JSON answer into out, when out is not nil. An out of
+// type *[]byte receives the body as is.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
 	_, err := c.DoRaw(ctx, r, out)
 	return err
@@ -145,7 +146,9 @@ func (c *Client) DoRaw(ctx context.Context, r Request, out any) (*http.Response,
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	req.Header.Set("Accept", "application/json")
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "application/json")
+	}
 	if c.Auth != nil {
 		if err := c.Auth(req); err != nil {
 			return nil, err
@@ -174,6 +177,10 @@ func (c *Client) DoRaw(ctx context.Context, r Request, out any) (*http.Response,
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		err = &StatusError{App: c.App, Status: resp.StatusCode, Body: truncate(string(raw), 300)}
 		return resp, err
+	}
+	if b, ok := out.(*[]byte); ok {
+		*b = raw
+		return resp, nil
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err = json.Unmarshal(raw, out); err != nil {

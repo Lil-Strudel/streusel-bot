@@ -5,8 +5,11 @@ package fakeapps
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
@@ -335,6 +338,15 @@ func (s Shelfmark) Status(context.Context) (shelfmark.Status, error) {
 		}
 	}
 	return st, nil
+}
+
+// Cover serves a plain cover-sized image for any book.
+func (s Shelfmark) Cover(context.Context, string) ([]byte, string, error) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 600, 900)), nil); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), "image/jpeg", nil
 }
 
 func (s Shelfmark) Cancel(_ context.Context, id string) error {

@@ -31,7 +31,14 @@ repo under `docs/src/operations/streusel.md`. The design is in [docs/plan.md](do
 - **Deterministic cleanup.** Book downloads run the homelab's Shelfmark runbook as a durable
   job: search rules, release checks (a port of the runbook's jq), content inspection,
   queueing, stall handling, and then always the epub metadata fix (a port of
-  `scripts/epub-metadata.py`) and a Kavita scan.
+  `scripts/epub-metadata.py`), a cover check and a Kavita scan.
+- **No duplicates or omnibus surprises.** Ebooks already in the library (matched by author
+  folder and file name) are skipped unless someone asks for a fresh copy, and a series
+  entry named after the series itself, a one-volume edition often listed as book 1, is set
+  aside in favour of the real book 1.
+- **Covers.** After the metadata fix, a missing, unreadable, low-resolution (under 400×600)
+  or oddly shaped cover is replaced with the metadata cover, fetched through Shelfmark's
+  cover cache.
 - **Any model.** `internal/llm` is provider-neutral, with adapters for Anthropic and any
   OpenAI-compatible server (vLLM, Ollama, llama.cpp).
 

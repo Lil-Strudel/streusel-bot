@@ -78,3 +78,22 @@ func TestCancelRejectsPathTricks(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestCoverGoesThroughTheCache(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/covers/hardcover_1" || r.URL.Query().Get("url") != "aGk=" {
+			t.Errorf("request = %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write([]byte{0xff, 0xd8, 0xff})
+	})
+	data, mediaType, err := c.Cover(context.Background(), "/api/covers/hardcover_1?url=aGk=")
+	if err != nil || mediaType != "image/jpeg" || len(data) != 3 {
+		t.Fatalf("data = %v, type = %q, err = %v", data, mediaType, err)
+	}
+	for _, bad := range []string{"https://assets.hardcover.app/x.jpg", "/api/covers/a/b", "/api/status"} {
+		if _, _, err := c.Cover(context.Background(), bad); err == nil {
+			t.Errorf("Cover(%q) was allowed", bad)
+		}
+	}
+}

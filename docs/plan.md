@@ -484,3 +484,22 @@ Free text went from one-shot replies to conversations:
 - **Closing.** When the last request in a chat thread is done and its requester pinged, she
   posts a fixed sign-off and archives the thread, or does so once a running turn finishes.
   Threads are archived, not locked, so a new post reopens one with its history.
+
+## Book job checks
+
+- **Duplicates.** Before a job starts, `books.Service.Owned` looks for the ebook under the
+  library: an author folder matching the book's author, then a file whose name (without
+  Shelfmark's " (year)" and "_1" suffixes) matches the title. Owned books are marked in
+  `find_book`, left out of Get all, and skipped by `get_book` unless `redownload` is set.
+  Audiobooks aren't checked: their library isn't mounted in Streusel's pod.
+- **Omnibus editions.** `findSeries` sets aside a book titled like its own series and uses a
+  real book at that position from the search results when there is one; otherwise the model
+  is told book 1 wasn't found and to search for it by title.
+- **Titles.** A title may carry a series prefix after a separator ("The Lord of the Rings 3 -
+  The Return of the King"), and a subtitle never starts with a short number, so a series
+  prefix no longer matches the omnibus.
+- **Covers.** After `epub.Fix`, the embedded cover is kept unless it is missing, unreadable,
+  under 400×600 or not cover-shaped. It is then replaced with the metadata cover, fetched
+  through Shelfmark's `/api/covers/` cache because Streusel has no internet egress besides
+  Discord and Anthropic: overwritten in place when the type matches, otherwise added as a new
+  `cover-image` item.

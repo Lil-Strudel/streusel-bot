@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -83,29 +84,37 @@ func Fix(path string, meta Meta) (Report, error) {
 		return Report{}, err
 	}
 
-	info, err := os.Stat(path)
-	if err != nil {
-		return Report{}, err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "*.epub")
-	if err != nil {
-		return Report{}, err
-	}
-	defer os.Remove(tmp.Name())
-	if err := rewrite(tmp, &zin.Reader, name, opf); err != nil {
-		tmp.Close()
-		return Report{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return Report{}, err
-	}
-	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
-		return Report{}, err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := replaceFile(path, func(w io.Writer) error {
+		return rewrite(w, &zin.Reader, map[string][]byte{name: []byte(opf)}, nil)
+	}); err != nil {
 		return Report{}, err
 	}
 	return report, nil
+}
+
+// replaceFile writes a new version of path through write and swaps it in, keeping the file's
+// permissions; on any error path is left untouched.
+func replaceFile(path string, write func(io.Writer) error) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "*.epub")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := write(tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // ReadOPF returns the package document of the epub at path.
@@ -123,7 +132,13 @@ func ReadOPF(path string) (string, error) {
 	return string(raw), err
 }
 
-func rewrite(w io.Writer, zin *zip.Reader, opfName, opf string) error {
+type entry struct {
+	name string
+	data []byte
+}
+
+// rewrite copies the archive with some entries' contents replaced and new entries appended.
+func rewrite(w io.Writer, zin *zip.Reader, replace map[string][]byte, add []entry) error {
 	zout := zip.NewWriter(w)
 	mimetype := []byte("application/epub+zip")
 	for _, f := range zin.File {
@@ -147,17 +162,26 @@ func rewrite(w io.Writer, zin *zip.Reader, opfName, opf string) error {
 		if f.Name == "mimetype" {
 			continue
 		}
-		var data []byte
-		if f.Name == opfName {
-			data = []byte(opf)
-		} else if data, err = readFile(f); err != nil {
-			return err
+		data, ok := replace[f.Name]
+		if !ok {
+			if data, err = readFile(f); err != nil {
+				return err
+			}
 		}
 		ew, err := zout.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Deflate, Modified: f.Modified})
 		if err != nil {
 			return err
 		}
 		if _, err := ew.Write(data); err != nil {
+			return err
+		}
+	}
+	for _, e := range add {
+		ew, err := zout.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Deflate, Modified: time.Now()})
+		if err != nil {
+			return err
+		}
+		if _, err := ew.Write(e.data); err != nil {
 			return err
 		}
 	}
@@ -562,7 +586,17 @@ func titleEqual(have, want string) bool {
 	if h == "" || w == "" {
 		return false
 	}
-	return h == w || strings.HasPrefix(h, w+" ") || strings.HasPrefix(w, h+" ")
+	return h == w || subtitled(h, w) || subtitled(w, h)
+}
+
+var seriesIndex = regexp.MustCompile(`^\d{1,3}\b`)
+
+// subtitled reports long as short plus a subtitle. A short number right after short is a
+// series index instead: "lord of the rings 3 the return of the king" is not "lord of the
+// rings". A year, as in release names, still counts as junk after the title.
+func subtitled(long, short string) bool {
+	rest, ok := strings.CutPrefix(long, short+" ")
+	return ok && !seriesIndex.MatchString(rest)
 }
 
 func authorMatches(have, want []string) bool {
