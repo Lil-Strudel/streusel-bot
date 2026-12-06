@@ -36,8 +36,8 @@ const epub2Cover = `<?xml version="1.0"?>
 
 const epub3Cover = `<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
-<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Dune</dc:title></metadata>
-<manifest><item id="cv" href="cover.png" media-type="image/png" properties="cover-image"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Dune</dc:title><meta name="cover" content="c1"/></metadata>
+<manifest><item id="cv" href="art.png" media-type="image/png" properties="cover-image"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
 <spine><itemref idref="c1"/></spine></package>`
 
 const noCover = `<?xml version="1.0"?>
@@ -46,77 +46,160 @@ const noCover = `<?xml version="1.0"?>
 <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
 <spine><itemref idref="c1"/></spine></package>`
 
-func TestReadCover(t *testing.T) {
+// finsPackage is how a HarperCollins epub in the library declares its cover: a prefixed meta
+// naming the item with id "cover-image", which is the imprint's logo, while the real cover is
+// only shown on the cover page.
+const finsPackage = `<?xml version="1.0" encoding="utf-8"?>
+<package version="2.0" unique-identifier="a1" xmlns="http://www.idpf.org/2007/opf">
+  <opf:metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Fins are Forever</dc:title>
+    <opf:meta name="cover" content="cover-image" />
+  </opf:metadata>
+  <manifest>
+    <item id="cover" href="cover.html" media-type="application/xhtml+xml" />
+    <item id="logo" href="images/cover.jpg" media-type="image/jpeg" />
+    <item id="cover-image" href="images/logo.jpg" media-type="image/jpeg" />
+  </manifest>
+  <spine><itemref idref="cover" /></spine>
+  <guide><reference type="cover" title="Cover" href="cover.html" /></guide>
+</package>`
+
+func finsFiles() map[string]string {
+	return map[string]string{
+		"OEBPS/content.opf":      finsPackage,
+		"OEBPS/cover.html":       `<html><body><img class="img1" src="images/cover.jpg" alt=""/></body></html>`,
+		"OEBPS/images/cover.jpg": "REAL COVER",
+		"OEBPS/images/logo.jpg":  "LOGO",
+	}
+}
+
+func TestCovers(t *testing.T) {
 	dir := t.TempDir()
 	for name, tc := range map[string]struct {
-		files     map[string]string
-		ok        bool
-		entry     string
-		mediaType string
+		files map[string]string
+		want  []string
 	}{
-		"epub 2 meta with an escaped href": {map[string]string{"OEBPS/content.opf": epub2Cover, "OEBPS/images/My Cover.jpg": "JPEG"}, true, "OEBPS/images/My Cover.jpg", "image/jpeg"},
-		"epub 3 cover-image property":      {map[string]string{"OEBPS/content.opf": epub3Cover, "OEBPS/cover.png": "PNG"}, true, "OEBPS/cover.png", "image/png"},
-		"no cover":                         {map[string]string{"OEBPS/content.opf": noCover}, false, "", ""},
+		"epub 2 meta with an escaped href": {map[string]string{"OEBPS/content.opf": epub2Cover, "OEBPS/images/My Cover.jpg": "J"}, []string{"*OEBPS/images/My Cover.jpg"}},
+		"epub 3 property before meta":      {map[string]string{"OEBPS/content.opf": epub3Cover, "OEBPS/art.png": "P"}, []string{"*OEBPS/art.png"}},
+		"no cover":                         {map[string]string{"OEBPS/content.opf": noCover}, nil},
+		"prefixed meta and the cover page": {finsFiles(), []string{"*OEBPS/images/logo.jpg", "OEBPS/images/cover.jpg"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".epub")
 			writeEpubFiles(t, path, tc.files)
-			c, ok, err := ReadCover(path)
-			if err != nil || ok != tc.ok || c.Name != tc.entry || c.MediaType != tc.mediaType {
-				t.Fatalf("cover = %+v, ok = %v, err = %v", c, ok, err)
+			covers, err := Covers(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if ok && len(c.Data) == 0 {
-				t.Error("cover data not read")
+			var got []string
+			for _, c := range covers {
+				s := c.Name
+				if c.Declared {
+					s = "*" + s
+				}
+				if len(c.Data) == 0 {
+					s += " (no data)"
+				}
+				got = append(got, s)
+			}
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Errorf("covers = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestSetCoverOverwritesACoverOfTheSameType(t *testing.T) {
+func declaredName(t *testing.T, path string) string {
+	t.Helper()
+	c, ok, err := ReadCover(path)
+	if err != nil || !ok {
+		t.Fatalf("no declared cover: %v", err)
+	}
+	return c.Name + "=" + string(c.Data)
+}
+
+func TestUseCoverRepairsAWrongDeclaration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fins.epub")
+	writeEpubFiles(t, path, finsFiles())
+	if err := UseCover(path, "logo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredName(t, path); got != "OEBPS/images/cover.jpg=REAL COVER" {
+		t.Errorf("declared = %s", got)
+	}
+	opf, _ := ReadOPF(path)
+	if strings.Count(opf, `name="cover"`) != 1 || strings.Count(opf, `properties="cover-image"`) != 1 || strings.Contains(opf, "<opf:meta ") {
+		t.Errorf("package:\n%s", opf)
+	}
+	if err := wellFormed(opf); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAddCoverThenTheBooksOwn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fins.epub")
+	writeEpubFiles(t, path, finsFiles())
+	for i := 0; i < 2; i++ {
+		if err := AddCover(path, []byte("METADATA"), "image/jpeg"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := declaredName(t, path); got != "OEBPS/streusel-cover.jpg=METADATA" {
+		t.Errorf("declared = %s", got)
+	}
+	opf, _ := ReadOPF(path)
+	if strings.Count(opf, newCoverID+`"`) != 2 || strings.Count(opf, `name="cover"`) != 1 {
+		t.Errorf("added twice, or a second cover meta:\n%s", opf)
+	}
+
+	if err := UseCover(path, "logo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredName(t, path); got != "OEBPS/images/cover.jpg=REAL COVER" {
+		t.Errorf("declared = %s", got)
+	}
+	opf, _ = ReadOPF(path)
+	z, _ := zip.OpenReader(path)
+	defer z.Close()
+	for _, f := range z.File {
+		if strings.Contains(f.Name, newCoverID) {
+			t.Errorf("added cover left in the archive: %s", f.Name)
+		}
+	}
+	if strings.Contains(opf, newCoverID) {
+		t.Errorf("added cover left in the package:\n%s", opf)
+	}
+}
+
+func TestReplaceCoverImage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "b.epub")
 	writeEpubFiles(t, path, map[string]string{"OEBPS/content.opf": epub2Cover, "OEBPS/images/My Cover.jpg": "OLD"})
 	before, _ := ReadOPF(path)
-	if err := SetCover(path, []byte("NEW"), "image/jpeg"); err != nil {
+	if err := ReplaceCoverImage(path, "OEBPS/images/My Cover.jpg", []byte("NEW")); err != nil {
 		t.Fatal(err)
 	}
-	c, _, _ := ReadCover(path)
 	after, _ := ReadOPF(path)
-	if string(c.Data) != "NEW" || c.Name != "OEBPS/images/My Cover.jpg" || after != before {
-		t.Fatalf("cover = %+v, package changed = %v", c, after != before)
+	if got := declaredName(t, path); got != "OEBPS/images/My Cover.jpg=NEW" || after != before {
+		t.Errorf("declared = %s, package changed = %v", got, after != before)
 	}
 }
 
-func TestSetCoverAddsAnItemForANewType(t *testing.T) {
-	for name, files := range map[string]map[string]string{
-		"replacing an epub 3 png": {"OEBPS/content.opf": epub3Cover, "OEBPS/cover.png": "PNG"},
-		"where there was none":    {"OEBPS/content.opf": noCover},
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "b.epub")
-			writeEpubFiles(t, path, files)
-			if err := SetCover(path, []byte("JPEG"), "image/jpeg"); err != nil {
-				t.Fatal(err)
-			}
-			c, ok, err := ReadCover(path)
-			if err != nil || !ok || string(c.Data) != "JPEG" || c.Name != "OEBPS/streusel-cover.jpg" || c.ID != newCoverID {
-				t.Fatalf("cover = %+v, ok = %v, err = %v", c, ok, err)
-			}
-			opf, _ := ReadOPF(path)
-			if strings.Count(opf, "cover-image") != 1 || strings.Count(opf, `name="cover"`) != 1 || !strings.Contains(opf, `content="streusel-cover"`) {
-				t.Errorf("package:\n%s", opf)
-			}
-			if err := wellFormed(opf); err != nil {
-				t.Error(err)
-			}
-		})
+func TestAddCoverToABookWithout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "b.epub")
+	writeEpubFiles(t, path, map[string]string{"OEBPS/content.opf": noCover})
+	if err := AddCover(path, []byte("JPEG"), "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredName(t, path); got != "OEBPS/streusel-cover.jpg=JPEG" {
+		t.Errorf("declared = %s", got)
 	}
 }
 
-func TestSetCoverRejectsUnknownTypes(t *testing.T) {
+func TestAddCoverRejectsUnknownTypes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "b.epub")
 	writeEpubFiles(t, path, map[string]string{"OEBPS/content.opf": noCover})
 	before, _ := os.ReadFile(path)
-	if err := SetCover(path, []byte("x"), "image/tiff"); err == nil {
+	if err := AddCover(path, []byte("x"), "image/tiff"); err == nil {
 		t.Fatal("want an error")
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {

@@ -264,7 +264,10 @@ func (s *Service) fixLibraryFile(ctx context.Context, path string, apply bool, s
 			return res
 		}
 	}
-	if c := s.fixCover(ctx, rel, path, covers[b.ID], apply); c.replaced != "" {
+	switch c := s.fixCover(ctx, rel, path, covers[b.ID], apply); {
+	case c.fromBook:
+		res.Cover = fmt.Sprintf("cover fixed: it was %s, now the book's own %s", c.problem, c.replaced)
+	case c.replaced != "":
 		res.Cover = fmt.Sprintf("cover replaced: it was %s, now %s", c.problem, c.replaced)
 	}
 	return res

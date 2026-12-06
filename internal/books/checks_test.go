@@ -1,6 +1,7 @@
 package books
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"image"
@@ -227,6 +228,83 @@ func TestBetterCover(t *testing.T) {
 	} {
 		if got := betterCover(tc.cur, tc.repl); got != tc.want {
 			t.Errorf("%s: betterCover = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// writeMisdeclaredEpub writes an epub that declares a logo as its cover, through a prefixed
+// meta, and shows the real cover only on its cover page.
+func writeMisdeclaredEpub(t *testing.T, path string, cover, logo []byte) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	f, _ := os.Create(path)
+	z := zip.NewWriter(f)
+	w, _ := z.CreateHeader(&zip.FileHeader{Name: "mimetype", Method: zip.Store})
+	w.Write([]byte("application/epub+zip"))
+	for name, body := range map[string][]byte{
+		"META-INF/container.xml": []byte(`<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`),
+		"OEBPS/content.opf": []byte(`<package version="2.0" xmlns="http://www.idpf.org/2007/opf">
+  <opf:metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Fins are Forever</dc:title><dc:creator>Tera Lynn Childs</dc:creator>
+    <opf:meta name="cover" content="cover-image" />
+  </opf:metadata>
+  <manifest>
+    <item id="cover" href="cover.html" media-type="application/xhtml+xml" />
+    <item id="logo" href="images/cover.jpg" media-type="image/jpeg" />
+    <item id="cover-image" href="images/logo.jpg" media-type="image/jpeg" />
+  </manifest>
+  <guide><reference type="cover" title="Cover" href="cover.html" /></guide>
+</package>`),
+		"OEBPS/cover.html":       []byte(`<html><body><img src="images/cover.jpg"/></body></html>`),
+		"OEBPS/images/cover.jpg": cover,
+		"OEBPS/images/logo.jpg":  logo,
+	} {
+		w, _ := z.Create(name)
+		w.Write(body)
+	}
+	z.Close()
+	f.Close()
+}
+
+func TestCheckCoverPrefersTheBooksOwnCover(t *testing.T) {
+	h := newHarness(t, &fakeShelfmark{})
+	path := filepath.Join(h.root, "fins.epub")
+	writeMisdeclaredEpub(t, path, testJPEG(t, 843, 1275), testJPEG(t, 287, 43))
+	h.sm.cover = testJPEG(t, 331, 500)
+	st := state{Book: map[string]any{"cover_url": "/api/covers/hc_1?url=aGk="}}
+
+	if note := h.svc.checkCover(context.Background(), store.Request{ID: "r"}, path, st); note != "; cover fixed (it was only 287×43; now the book's own)" {
+		t.Fatalf("note = %q", note)
+	}
+	if len(h.sm.coverURLs) != 0 {
+		t.Error("fetched a metadata cover although the book had a good one")
+	}
+	c, _, _ := epub.ReadCover(path)
+	if w, h, _ := coverSize(c.Data); c.Name != "OEBPS/images/cover.jpg" || w != 843 || h != 1275 {
+		t.Errorf("declared = %s %d×%d", c.Name, w, h)
+	}
+}
+
+func TestCheckCoverTakesABetterMetadataCoverOverTheBooksSmallOne(t *testing.T) {
+	h := newHarness(t, &fakeShelfmark{})
+	path := filepath.Join(h.root, "fins.epub")
+	writeMisdeclaredEpub(t, path, testJPEG(t, 200, 300), testJPEG(t, 287, 43))
+	h.sm.cover = testJPEG(t, 1000, 1500)
+	st := state{Book: map[string]any{"cover_url": "/api/covers/hc_1?url=aGk="}}
+
+	if note := h.svc.checkCover(context.Background(), store.Request{ID: "r"}, path, st); note != "; cover replaced (it was only 287×43)" {
+		t.Fatalf("note = %q", note)
+	}
+	c, _, _ := epub.ReadCover(path)
+	if w, _, _ := coverSize(c.Data); c.Name != "OEBPS/streusel-cover.jpg" || w != 1000 {
+		t.Errorf("declared = %s, width %d", c.Name, w)
+	}
+	covers, _ := epub.Covers(path)
+	for _, cv := range covers {
+		if cv.Name == "OEBPS/images/logo.jpg" {
+			if w, _, _ := coverSize(cv.Data); w != 287 {
+				t.Error("the logo was overwritten")
+			}
 		}
 	}
 }

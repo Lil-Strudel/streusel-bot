@@ -137,7 +137,8 @@ type entry struct {
 	data []byte
 }
 
-// rewrite copies the archive with some entries' contents replaced and new entries appended.
+// rewrite copies the archive with some entries' contents replaced, entries mapped to nil left
+// out, and new entries appended.
 func rewrite(w io.Writer, zin *zip.Reader, replace map[string][]byte, add []entry) error {
 	zout := zip.NewWriter(w)
 	mimetype := []byte("application/epub+zip")
@@ -163,6 +164,9 @@ func rewrite(w io.Writer, zin *zip.Reader, replace map[string][]byte, add []entr
 			continue
 		}
 		data, ok := replace[f.Name]
+		if ok && data == nil {
+			continue
+		}
 		if !ok {
 			if data, err = readFile(f); err != nil {
 				return err

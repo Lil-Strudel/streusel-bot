@@ -798,8 +798,9 @@ func (s *Service) checkCover(ctx context.Context, req store.Request, file string
 
 // coverResult is what fixCover found and did.
 type coverResult struct {
-	problem  string // what was wrong with the cover, or "" when it is fine
+	problem  string // what was wrong with the declared cover, or "" when it is fine
 	replaced string // the size of the cover put in, or that would be with apply off
+	fromBook bool   // the new cover was already inside the book, just not declared
 	kept     string // why the cover stayed despite its problem
 }
 
@@ -807,49 +808,105 @@ func (c coverResult) note() string {
 	switch {
 	case c.problem == "":
 		return ""
+	case c.fromBook:
+		return "; cover fixed (it was " + c.problem + "; now the book's own)"
 	case c.replaced != "":
 		return "; cover replaced (it was " + c.problem + ")"
 	}
 	return "; cover " + c.problem + " and " + c.kept
 }
 
-// fixCover replaces a bad embedded cover with the metadata cover, fetched through
-// Shelfmark's cover cache, when that one is better. With apply off it changes nothing and
-// reports what it would do.
+// fixCover makes sure the cover the epub declares, which is what Kavita shows, is a good
+// one. Packages often declare the wrong picture, such as the imprint's logo, while the real
+// cover sits beside it, so the book's own images come first; otherwise the metadata cover,
+// fetched through Shelfmark's cover cache, goes in when it is better. With apply off it
+// changes nothing and reports what it would do.
 func (s *Service) fixCover(ctx context.Context, logID, file, coverURL string, apply bool) coverResult {
-	cur, _, err := epub.ReadCover(file)
+	covers, err := epub.Covers(file)
 	if err != nil {
-		s.Log.Warn("read cover", "id", logID, "err", err)
+		s.Log.Warn("read covers", "id", logID, "err", err)
 		return coverResult{}
 	}
-	r := coverResult{problem: coverProblem(cur.Data)}
+	var declared *epub.Cover
+	if len(covers) > 0 && covers[0].Declared {
+		declared = &covers[0]
+	}
+	var cur []byte
+	if declared != nil {
+		cur = declared.Data
+	}
+	r := coverResult{problem: coverProblem(cur)}
 	if r.problem == "" {
 		return r
 	}
+
+	var inBook *epub.Cover
+	for i := range covers {
+		c := &covers[i]
+		if !c.Declared && betterCover(cur, c.Data) && (inBook == nil || betterCover(inBook.Data, c.Data)) {
+			inBook = c
+		}
+	}
+	if inBook == nil || coverProblem(inBook.Data) != "" {
+		base := cur
+		if inBook != nil {
+			base = inBook.Data
+		}
+		data, why := s.metadataCover(ctx, logID, coverURL)
+		switch {
+		case data != nil && betterCover(base, data):
+			if apply {
+				if err := s.putCover(file, declared, data); err != nil {
+					s.Log.Warn("replace cover", "id", logID, "err", err)
+					r.kept = "replacing it failed"
+					return r
+				}
+			}
+			w, h, _ := coverSize(data)
+			r.replaced = fmt.Sprintf("%d×%d", w, h)
+			return r
+		case data != nil:
+			why = "the metadata cover is " + coverProblem(data)
+		}
+		r.kept = why
+	}
+	if inBook != nil {
+		if apply {
+			if err := epub.UseCover(file, inBook.ID); err != nil {
+				s.Log.Warn("declare the book's own cover", "id", logID, "err", err)
+				r.kept = "declaring the book's own cover failed"
+				return r
+			}
+		}
+		w, h, _ := coverSize(inBook.Data)
+		r.replaced, r.fromBook, r.kept = fmt.Sprintf("%d×%d", w, h), true, ""
+	}
+	return r
+}
+
+func (s *Service) metadataCover(ctx context.Context, logID, coverURL string) ([]byte, string) {
 	if coverURL == "" {
-		r.kept = "the metadata has none"
-		return r
+		return nil, "the metadata has none"
 	}
 	data, _, err := s.Shelfmark.Cover(ctx, coverURL)
 	if err != nil {
 		s.Log.Warn("fetch metadata cover", "id", logID, "err", err)
-		r.kept = "the metadata cover could not be fetched"
-		return r
+		return nil, "the metadata cover could not be fetched"
 	}
-	if !betterCover(cur.Data, data) {
-		r.kept = "the metadata cover is " + coverProblem(data)
-		return r
-	}
-	if apply {
-		if err := epub.SetCover(file, data, imageType(data)); err != nil {
-			s.Log.Warn("replace cover", "id", logID, "err", err)
-			r.kept = "replacing it failed"
-			return r
+	return data, ""
+}
+
+// putCover writes a metadata cover. A declared cover that is a real but small cover of the
+// same type is overwritten, so the cover page shows the new one too; anything else, such as
+// a logo declared by mistake, stays and the new image is added beside it.
+func (s *Service) putCover(file string, declared *epub.Cover, data []byte) error {
+	mediaType := imageType(data)
+	if declared != nil && declared.MediaType == mediaType {
+		if w, h, ok := coverSize(declared.Data); ok && coverShaped(w, h) {
+			return epub.ReplaceCoverImage(file, declared.Name, data)
 		}
 	}
-	w, h, _ := coverSize(data)
-	r.replaced = fmt.Sprintf("%d×%d", w, h)
-	return r
+	return epub.AddCover(file, data, mediaType)
 }
 
 func metaFor(st state) epub.Meta {
