@@ -354,3 +354,49 @@ func TestRoleCacheFetchesOnceAndKeepsRolesOnError(t *testing.T) {
 		t.Errorf("roles lost on a failed refresh: %v", got)
 	}
 }
+
+func TestSeriesCardWithNothingToGet(t *testing.T) {
+	s := tools.Series{Name: "The Lord of the Rings", Books: []tools.Option{{Label: "The Fellowship of the Ring"}}}
+	if out := render(SeriesComponents(s, "k")); strings.Contains(out, "/pick/") {
+		t.Errorf("a Get all button with nothing to get: %s", out)
+	}
+	s.GetAll = tools.Option{Label: "Get all 1", Tool: "get_book"}
+	if out := render(SeriesComponents(s, "k")); !strings.Contains(out, "/pick/k/0") || !strings.Contains(out, "Get all 1") {
+		t.Errorf("Get all missing: %s", out)
+	}
+}
+
+func TestLibraryResultMessage(t *testing.T) {
+	dry := books.LibrarySummary{}
+	dry.Add(books.LibraryResult{Path: "a.epub", Changes: []books.FieldChange{{Field: "series", From: "-", To: "X"}}})
+	dry.Add(books.LibraryResult{Path: "b.epub", Skipped: "not found in the metadata"})
+	u := libraryResultMessage(dry, nil, "tok")
+	if !strings.Contains(*u.Content, "2 epubs: would change the metadata of 1") || len(u.Files) != 1 || u.Files[0].Name != "library-check.txt" {
+		t.Errorf("dry run: %q, files %d", *u.Content, len(u.Files))
+	}
+	if out := render(*u.Components); !strings.Contains(out, "/libfix/tok") || !strings.Contains(out, "Apply 1 changes") {
+		t.Errorf("apply button: %s", out)
+	}
+
+	applied := books.LibrarySummary{Apply: true}
+	applied.Add(books.LibraryResult{Path: "a.epub", Cover: "cover replaced: it was missing, now 600×900"})
+	u = libraryResultMessage(applied, nil, "")
+	if !strings.Contains(*u.Content, "Kavita will rescan") || len(*u.Components) != 0 || u.Files[0].Name != "library-fix.txt" {
+		t.Errorf("applied: %q, components %d", *u.Content, len(*u.Components))
+	}
+
+	u = libraryResultMessage(books.LibrarySummary{}, errors.New("context deadline exceeded"), "")
+	if !strings.Contains(*u.Content, "Stopped early: context deadline exceeded") || len(u.Files) != 0 {
+		t.Errorf("failed run: %q", *u.Content)
+	}
+	if u := libraryResultMessage(books.LibrarySummary{Files: 3}, nil, ""); !strings.Contains(*u.Content, "Nothing to fix") {
+		t.Errorf("clean run: %q", *u.Content)
+	}
+}
+
+func TestErrorNote(t *testing.T) {
+	got := errorNote(errors.New("50035: Invalid Form Body\ncomponents -> 1 -> label"))
+	if got != "\n-# error: 50035: Invalid Form Body components -> 1 -> label" {
+		t.Errorf("errorNote = %q", got)
+	}
+}

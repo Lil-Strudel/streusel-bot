@@ -247,10 +247,12 @@ func SeriesComponents(s tools.Series, key string) []dc.LayoutComponent {
 	for i, b := range s.Books {
 		lines = append(lines, fmt.Sprintf("%d. **%s** -# %s", i+1, escape(b.Label), escape(b.Description)))
 	}
-	return []dc.LayoutComponent{dc.NewContainer(
-		dc.NewTextDisplay("**"+escape(s.Name)+"**\n"+strings.Join(lines, "\n")),
-		dc.NewActionRow(dc.NewPrimaryButton(truncate(s.GetAll.Label, 60), "/pick/"+key+"/0")),
-	)}
+	parts := []dc.ContainerSubComponent{dc.NewTextDisplay("**" + escape(s.Name) + "**\n" + strings.Join(lines, "\n"))}
+	// The library may already have every book, leaving nothing for Get all to get.
+	if s.GetAll.Tool != "" {
+		parts = append(parts, dc.NewActionRow(dc.NewPrimaryButton(truncate(s.GetAll.Label, 60), "/pick/"+key+"/0")))
+	}
+	return []dc.LayoutComponent{dc.NewContainer(parts...)}
 }
 
 func ConfirmComponents(c tools.Confirm) []dc.LayoutComponent {

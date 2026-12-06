@@ -51,8 +51,11 @@ func (s *Service) Owned(b SearchBook) string {
 	return ""
 }
 
-// LibraryResult is what FixLibrary did, or would do, to one epub.
+// LibraryResult is what FixLibrary did, or would do, to one epub. Index counts from 1 up to
+// Total, for progress.
 type LibraryResult struct {
+	Index   int
+	Total   int
 	Path    string
 	Skipped string // why the file was left alone
 	Note    string // how the file was matched, when not by its own title
@@ -96,13 +99,76 @@ func (s *Service) FixLibrary(ctx context.Context, apply bool, pause time.Duratio
 		}
 		return books, covers, nil
 	}
-	for _, p := range files {
+	for i, p := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		report(s.fixLibraryFile(ctx, p, apply, search))
+		r := s.fixLibraryFile(ctx, p, apply, search)
+		r.Index, r.Total = i+1, len(files)
+		report(r)
 	}
 	return nil
+}
+
+// LibrarySummary tallies FixLibrary's results and keeps a line for each file worth reading.
+type LibrarySummary struct {
+	Apply                                   bool
+	Files, Changed, Covers, Skipped, Failed int
+	Lines                                   []string
+}
+
+func (s *LibrarySummary) Add(r LibraryResult) {
+	s.Files++
+	switch {
+	case r.Err != nil:
+		s.Failed++
+		s.Lines = append(s.Lines, fmt.Sprintf("error    %s: %v", r.Path, r.Err))
+		return
+	case r.Skipped != "":
+		s.Skipped++
+		s.Lines = append(s.Lines, fmt.Sprintf("skipped  %s: %s", r.Path, r.Skipped))
+		return
+	case len(r.Changes) == 0 && r.Cover == "":
+		return
+	}
+	var parts []string
+	for _, c := range r.Changes {
+		parts = append(parts, fmt.Sprintf("%s %q → %q", c.Field, c.From, c.To))
+	}
+	if len(r.Changes) > 0 {
+		s.Changed++
+	}
+	if r.Cover != "" {
+		s.Covers++
+		parts = append(parts, r.Cover)
+	}
+	if r.Note != "" {
+		parts = append(parts, "("+r.Note+")")
+	}
+	label := "would"
+	if s.Apply {
+		label = "changed"
+	}
+	s.Lines = append(s.Lines, fmt.Sprintf("%-8s %s: %s", label, r.Path, strings.Join(parts, "; ")))
+}
+
+// Touched counts the files that were, or would be, written.
+func (s *LibrarySummary) Touched() int {
+	n := 0
+	for _, l := range s.Lines {
+		if strings.HasPrefix(l, "would") || strings.HasPrefix(l, "changed") {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *LibrarySummary) String() string {
+	verb := "would change"
+	if s.Apply {
+		verb = "changed"
+	}
+	return fmt.Sprintf("%d epubs: %s the metadata of %d and the cover of %d; %d skipped, %d errors", s.Files, verb, s.Changed, s.Covers, s.Skipped, s.Failed)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

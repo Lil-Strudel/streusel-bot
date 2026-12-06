@@ -74,8 +74,10 @@ type Bot struct {
 	choices  choiceStore
 	turns    turnLocks
 	ownRoles roleCache
-	up       bool
-	upMu     sync.Mutex
+	// libraryRun lets one /admin library-fix run at a time.
+	libraryRun sync.Mutex
+	up         bool
+	upMu       sync.Mutex
 }
 
 // Open connects to Discord, registers the slash commands in the server and starts handling
@@ -90,6 +92,9 @@ func (b *Bot) Open(ctx context.Context) error {
 	r.SlashCommand("/forget", b.onForget)
 	r.SlashCommand("/budget", b.onBudget)
 	r.SlashCommand("/admin/link", b.onAdminLink)
+	r.SlashCommand("/admin/library-fix", b.onAdminLibraryFix)
+	r.ButtonComponent("/libfix/{token}", b.onLibraryFixApply)
+	r.ButtonComponent("/libfix-dismiss", b.onLibraryFixDismiss)
 	r.ButtonComponent("/pick/{key}/{n}", b.onPick)
 	r.SelectMenuComponent("/sel/{key}", b.onSelect)
 	r.ButtonComponent("/confirm/{token}", b.onConfirm)
@@ -169,6 +174,7 @@ var commands = []dc.ApplicationCommandCreate{
 				dc.ApplicationCommandOptionUser{Name: "member", Description: "Discord member", Required: true},
 				dc.ApplicationCommandOptionInt{Name: "seerr_user", Description: "Seerr user id", Required: true},
 			}},
+			dc.ApplicationCommandOptionSubCommand{Name: "library-fix", Description: "Check every ebook's metadata and cover; nothing changes until you press Apply"},
 		},
 	},
 }
@@ -738,21 +744,19 @@ func (b *Bot) answer(m dc.Message, text string, isDM bool) {
 		member = &dc.ResolvedMember{Member: *m.Member}
 	}
 	c, _ := b.caller(ctx, m.Author, member, m.ChannelID.String())
-	inPlace := func(msg dc.MessageCreate) {
+	inPlace := func(msg dc.MessageCreate, fallback string) {
 		msg.MessageReference = &dc.MessageReference{MessageID: &m.ID, ChannelID: &m.ChannelID}
-		if _, err := b.client.Rest.CreateMessage(m.ChannelID, msg); err != nil {
-			b.Log.Error("reply", "err", err)
-		}
+		b.deliver(m.ChannelID, msg, fallback)
 	}
 	if c.Tier == authz.None {
 		if isDM {
-			inPlace(dc.MessageCreate{Content: noAccess})
+			inPlace(dc.MessageCreate{Content: noAccess}, noAccess)
 		}
 		return
 	}
 	done, err := b.Budget.StartChat(c)
 	if err != nil {
-		inPlace(dc.MessageCreate{Content: err.Error()})
+		inPlace(dc.MessageCreate{Content: err.Error()}, err.Error())
 		return
 	}
 	defer done()
@@ -789,20 +793,42 @@ func (b *Bot) answer(m dc.Message, text string, isDM bool) {
 	out, err := b.Agent.Turn(ctx, agent.Input{Caller: c, ChannelID: where.String(), Text: text})
 	if err != nil {
 		b.Log.Error("agent turn", "err", err, "trace_id", telemetry.TraceID(ctx))
-		reply(dc.MessageCreate{Content: "I can't reach my model right now. Slash commands like /request and /status still work."})
+		msg := "I can't reach my model right now (｡•́︿•̀｡) Slash commands like /request and /status still work." + errorNote(err)
+		reply(dc.MessageCreate{Content: msg, AllowedMentions: &dc.AllowedMentions{}}, msg)
 		return
 	}
 	if out.Text == "" && len(out.Views) == 0 {
 		return
 	}
-	reply(b.viewMessage(c, out.Text, out.Views, false))
+	reply(b.viewMessage(c, out.Text, out.Views, false), out.Text)
 }
 
-func (b *Bot) sender(channel snowflake.ID) func(dc.MessageCreate) {
-	return func(msg dc.MessageCreate) {
-		if _, err := b.client.Rest.CreateMessage(channel, msg); err != nil {
-			b.Log.Error("reply", "err", err)
-		}
+// deliver sends a reply. When Discord rejects it, usually over a card, the text goes out on
+// its own with the error under it, so a failed reply is never silent.
+func (b *Bot) deliver(channel snowflake.ID, msg dc.MessageCreate, fallback string) {
+	_, err := b.client.Rest.CreateMessage(channel, msg)
+	if err == nil {
+		return
+	}
+	b.Log.Error("reply", "err", err)
+	if fallback == "" {
+		fallback = "I had an answer for you, but Discord wouldn't take it (｡•́︿•̀｡)"
+	}
+	plain := dc.MessageCreate{Content: truncate(fallback, 1700) + errorNote(err), MessageReference: msg.MessageReference,
+		AllowedMentions: &dc.AllowedMentions{}}
+	if _, err := b.client.Rest.CreateMessage(channel, plain); err != nil {
+		b.Log.Error("reply without cards", "err", err)
+	}
+}
+
+// errorNote is an error as a small line under a message, for the admin to report.
+func errorNote(err error) string {
+	return "\n-# error: " + truncate(strings.Join(strings.Fields(err.Error()), " "), 250)
+}
+
+func (b *Bot) sender(channel snowflake.ID) func(dc.MessageCreate, string) {
+	return func(msg dc.MessageCreate, fallback string) {
+		b.deliver(channel, msg, fallback)
 	}
 }
 

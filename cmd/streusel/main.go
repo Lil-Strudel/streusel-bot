@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -145,46 +144,19 @@ func libraryFix(ctx context.Context, args []string) error {
 	svc := &books.Service{Shelfmark: shelf, LibraryRoot: cfg.LibraryRoot,
 		Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 
-	label, verb := "would", "would change"
-	if *apply {
-		label, verb = "changed", "changed"
-	}
-	var files, changed, covers, skipped, failed int
+	sum := books.LibrarySummary{Apply: *apply}
 	err = svc.FixLibrary(ctx, *apply, *pause, func(r books.LibraryResult) {
-		files++
-		switch {
-		case r.Err != nil:
-			failed++
-			fmt.Printf("error    %s: %v\n", r.Path, r.Err)
-			return
-		case r.Skipped != "":
-			skipped++
-			fmt.Printf("skipped  %s: %s\n", r.Path, r.Skipped)
-			return
-		case len(r.Changes) == 0 && r.Cover == "":
-			return
+		before := len(sum.Lines)
+		sum.Add(r)
+		for _, l := range sum.Lines[before:] {
+			fmt.Println(l)
 		}
-		var parts []string
-		for _, c := range r.Changes {
-			parts = append(parts, fmt.Sprintf("%s %q → %q", c.Field, c.From, c.To))
-		}
-		if len(r.Changes) > 0 {
-			changed++
-		}
-		if r.Cover != "" {
-			covers++
-			parts = append(parts, r.Cover)
-		}
-		if r.Note != "" {
-			parts = append(parts, "("+r.Note+")")
-		}
-		fmt.Printf("%-8s %s: %s\n", label, r.Path, strings.Join(parts, "; "))
 	})
-	fmt.Printf("\n%d epubs: %s metadata of %d and the cover of %d; %d skipped, %d errors\n", files, verb, changed, covers, skipped, failed)
+	fmt.Printf("\n%s\n", &sum)
 	if err != nil {
 		return err
 	}
-	if *apply && changed+covers > 0 && cfg.Creds.Kavita != "" {
+	if *apply && sum.Touched() > 0 && cfg.Creds.Kavita != "" {
 		kav, err := kavita.New(cfg.Apps.KavitaURL, cfg.Creds.Kavita, nil)
 		if err == nil {
 			err = kav.Scan(ctx, cfg.KavitaBookLibrary)
