@@ -82,8 +82,8 @@ loosely typed and has been slow to add new component types. arikawa is well type
 interaction support is behind disgo's. The Phase 0 spike confirms Components V2, threads and
 autocomplete. If disgo fails it, fall back to discordgo. The bot connects out over the gateway
 websocket, not an HTTP interactions endpoint, so it needs **no inbound internet path**. Intents:
-`Guilds`, `GuildMessages` and `DirectMessages`. The privileged `MessageContent` intent isn't
-requested: Streusel only reads mentions and DMs, which carry their content without it. Member roles are fetched over REST and cached
+`Guilds`, `GuildMessages`, `DirectMessages`, and `MessageContent` (privileged): replies in her
+chat threads don't mention her, and a mention of her managed role carries no content without it. Member roles are fetched over REST and cached
 for 5 minutes, so the privileged `GuildMembers` intent isn't needed.
 
 ## 3. LLM provider abstraction

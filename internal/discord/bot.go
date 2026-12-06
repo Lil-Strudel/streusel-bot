@@ -99,7 +99,7 @@ func (b *Bot) Open(ctx context.Context) error {
 
 	client, err := disgo.New(b.Config.Token,
 		dbot.WithGatewayConfigOpts(gateway.WithIntents(
-			gateway.IntentGuilds, gateway.IntentGuildMessages, gateway.IntentDirectMessages)),
+			gateway.IntentGuilds, gateway.IntentGuildMessages, gateway.IntentDirectMessages, gateway.IntentMessageContent)),
 		dbot.WithEventListeners(r),
 		dbot.WithEventListenerFunc(b.onMessage),
 		dbot.WithEventListenerFunc(func(*events.Ready) { b.setUp(true); telemetry.GatewayUp.Set(1) }),
@@ -650,11 +650,15 @@ func (b *Bot) onMessage(e *events.MessageCreate) {
 	if !isDM && m.GuildID.String() != b.Config.GuildID {
 		return
 	}
-	text := strings.TrimSpace(strings.NewReplacer("<@"+self.String()+">", "", "<@!"+self.String()+">", "").Replace(m.Content))
+	role, roleMentioned := b.ownRoleMention(m)
+	addressed := isDM || mentions(m, self) || roleMentioned
+	text := strings.TrimSpace(strings.NewReplacer("<@"+self.String()+">", "", "<@!"+self.String()+">", "", "<@&"+role+">", "").Replace(m.Content))
 	if text == "" {
+		if addressed && m.Content == "" && len(m.Attachments) == 0 {
+			b.Log.Warn("message to Streusel arrived without content; is the Message Content intent enabled in the developer portal?", "channel", m.ChannelID)
+		}
 		return
 	}
-	addressed := isDM || mentions(m, self)
 	go func() {
 		if !addressed && !b.isChatThread(m.ChannelID) {
 			return
@@ -666,6 +670,21 @@ func (b *Bot) onMessage(e *events.MessageCreate) {
 func (b *Bot) isChatThread(channel snowflake.ID) bool {
 	_, err := b.Store.ChatThread(context.Background(), channel.String())
 	return err == nil
+}
+
+// ownRoleMention finds a mention of the role Discord manages for this bot. Typing @Streusel
+// offers both the bot and that role, and people pick either.
+func (b *Bot) ownRoleMention(m dc.Message) (string, bool) {
+	if m.GuildID == nil {
+		return "", false
+	}
+	for _, id := range m.MentionRoles {
+		r, ok := b.client.Caches.Role(*m.GuildID, id)
+		if ok && r.Tags != nil && r.Tags.BotID != nil && *r.Tags.BotID == b.client.ApplicationID {
+			return id.String(), true
+		}
+	}
+	return "", false
 }
 
 func mentions(m dc.Message, id snowflake.ID) bool {
