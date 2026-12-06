@@ -503,3 +503,14 @@ Free text went from one-shot replies to conversations:
   through Shelfmark's `/api/covers/` cache because Streusel has no internet egress besides
   Discord and Anthropic: overwritten in place when the type matches, otherwise added as a new
   `cover-image` item.
+- **Reconciling metadata.** Before `epub.Fix`, `reconcile` keeps the metadata's spelling of
+  authors and series but the file's own value where a dry run over the library showed the
+  metadata losing information: a series it has no index for, co-authors it leaves out
+  (authors are matched by surname and first initial, in the file's order), a title that
+  differs only in casing, punctuation or a subtitle, the year (only filled when missing), and
+  a more specific language tag such as en-US.
+- **Alternate titles.** A file whose title doesn't match is searched under its own title;
+  if that finds the requested book (same id, or same series and position), it is the same
+  book under another title, such as a US edition's.
+- **Covers, revised.** A smaller cover is also replaced by a cover-shaped one at least half
+  as tall again, since Shelfmark's cover cache rarely serves more than 500 pixels.

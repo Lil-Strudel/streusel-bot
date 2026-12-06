@@ -157,13 +157,18 @@ func TestCheckCover(t *testing.T) {
 		t.Errorf("a small cover should still beat none: %q", note)
 	}
 
+	h.sm.cover = testJPEG(t, 250, 375)
+	if note := h.svc.checkCover(context.Background(), store.Request{ID: "r"}, path, st); !strings.Contains(note, "metadata cover is only 250×375") {
+		t.Errorf("a barely bigger cover replaced a small one: %q", note)
+	}
+
 	h.sm.cover = testJPEG(t, 300, 450)
-	if note := h.svc.checkCover(context.Background(), store.Request{ID: "r"}, path, st); !strings.Contains(note, "metadata cover is only 300×450") {
-		t.Errorf("a small cover replaced another small one: %q", note)
+	if note := h.svc.checkCover(context.Background(), store.Request{ID: "r"}, path, st); note != "; cover replaced (it was only 200×300)" {
+		t.Errorf("a cover half as tall again was not taken: %q", note)
 	}
 
 	h.sm.cover = testJPEG(t, 1000, 1500)
-	if note := h.svc.checkCover(context.Background(), store.Request{ID: "r"}, path, st); note != "; cover replaced (it was only 200×300)" {
+	if note := h.svc.checkCover(context.Background(), store.Request{ID: "r"}, path, st); note != "; cover replaced (it was only 300×450)" {
 		t.Errorf("low-resolution cover kept: %q", note)
 	}
 	calls := len(h.sm.coverURLs)
@@ -204,5 +209,24 @@ func TestFinishRepairsSwappedTitleAndAuthor(t *testing.T) {
 	rep, _ := epub.ReportOf(opf)
 	if rep.Title != "Project Hail Mary" || len(rep.Authors) != 1 || rep.Authors[0] != "Andy Weir" {
 		t.Errorf("not repaired: %q by %v", rep.Title, rep.Authors)
+	}
+}
+
+func TestBetterCover(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cur, repl []byte
+		want      bool
+	}{
+		"midnight sun":               {testJPEG(t, 100, 151), testJPEG(t, 311, 500), true},
+		"same size":                  {testJPEG(t, 321, 500), testJPEG(t, 321, 500), false},
+		"thumbnail for a cover":      {testJPEG(t, 330, 500), testJPEG(t, 128, 201), false},
+		"square for a small cover":   {testJPEG(t, 175, 280), testJPEG(t, 500, 500), false},
+		"good for a small cover":     {testJPEG(t, 318, 474), testJPEG(t, 1500, 2265), true},
+		"anything readable for none": {nil, testJPEG(t, 128, 192), true},
+		"unreadable replacement":     {nil, []byte("x"), false},
+	} {
+		if got := betterCover(tc.cur, tc.repl); got != tc.want {
+			t.Errorf("%s: betterCover = %v, want %v", name, got, tc.want)
+		}
 	}
 }

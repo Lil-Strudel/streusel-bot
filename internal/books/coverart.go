@@ -19,18 +19,48 @@ func coverProblem(data []byte) string {
 	if len(data) == 0 {
 		return "missing"
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
+	w, h, ok := coverSize(data)
+	if !ok {
 		return "unreadable"
 	}
-	w, h := cfg.Width, cfg.Height
 	if w < minCoverWidth || h < minCoverHeight {
 		return fmt.Sprintf("only %d×%d", w, h)
 	}
-	if ratio := float64(w) / float64(h); ratio < 0.45 || ratio > 0.9 {
+	if !coverShaped(w, h) {
 		return fmt.Sprintf("not cover-shaped at %d×%d", w, h)
 	}
 	return ""
+}
+
+func coverSize(data []byte) (w, h int, ok bool) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, false
+	}
+	return cfg.Width, cfg.Height, true
+}
+
+func coverShaped(w, h int) bool {
+	ratio := float64(w) / float64(h)
+	return ratio >= 0.45 && ratio <= 0.9
+}
+
+// betterCover reports whether replacement should take cur's place. Any readable picture
+// beats none; otherwise it must be good, or at least half as tall again and cover-shaped,
+// since Shelfmark's cover cache rarely serves more than 500 pixels.
+func betterCover(cur, replacement []byte) bool {
+	rw, rh, ok := coverSize(replacement)
+	if !ok {
+		return false
+	}
+	if coverProblem(replacement) == "" {
+		return true
+	}
+	_, ch, readable := coverSize(cur)
+	if !readable {
+		return true
+	}
+	return coverShaped(rw, rh) && float64(rh) >= 1.5*float64(ch)
 }
 
 // imageType names an image's media type from its content, not from what a server claimed.

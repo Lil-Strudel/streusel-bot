@@ -716,8 +716,10 @@ func (s *Service) stepFinish(ctx context.Context, req store.Request, st state) j
 		s.complete(ctx, req, "Downloaded; could not check the file")
 		return jobs.Finish()
 	}
-	swapped := !epub.Matches(report, st.Title, st.Authors) && epub.MatchesSwapped(report, st.Title, st.Authors)
-	if !swapped && !epub.Matches(report, st.Title, st.Authors) {
+	matches := epub.Matches(report, st.Title, st.Authors)
+	swapped := !matches && epub.MatchesSwapped(report, st.Title, st.Authors)
+	otherTitle := !matches && !swapped && s.sameBookOtherTitle(ctx, req, report, st)
+	if !matches && !swapped && !otherTitle {
 		msg := fmt.Sprintf("This may be the wrong book: the file says %q by %s. It is at %s.", report.Title, strings.Join(report.Authors, ", "), path)
 		s.update(ctx, req.ID, func(r *store.Request) { r.Stage, r.Detail, r.Progress = store.StageMayBeWrong, msg, nil })
 		if s.AlertAdmin != nil {
@@ -725,20 +727,55 @@ func (s *Service) stepFinish(ctx context.Context, req store.Request, st state) j
 		}
 		return jobs.Finish()
 	}
-	meta := metaFor(st)
+	cur := report
+	if swapped {
+		cur.Title, cur.Authors = "", nil
+	}
+	meta := reconcile(cur, metaFor(st))
 	if _, err := epub.Fix(real, meta); err != nil {
 		s.complete(ctx, req, "Downloaded; metadata not fixed: "+short(err.Error()))
 		return jobs.Finish()
 	}
 	note := s.checkCover(ctx, req, real, st)
-	if swapped {
+	switch {
+	case swapped:
 		note = "; its title and author were swapped" + note
+	case otherTitle:
+		note = fmt.Sprintf("; the file called it %q", short(report.Title)) + note
 	}
 	if s.Kavita != nil {
 		s.Kavita.Trigger()
 	}
 	s.complete(ctx, req, "Downloaded; metadata fixed"+note)
 	return jobs.Finish()
+}
+
+// sameBookOtherTitle reports a file that names the requested book by another of its titles,
+// such as a US edition's: searching the file's own title finds the same book.
+func (s *Service) sameBookOtherTitle(ctx context.Context, req store.Request, report epub.Report, st state) bool {
+	if report.Title == "" || !epub.Matches(epub.Report{Title: report.Title, Authors: report.Authors}, report.Title, st.Authors) {
+		return false
+	}
+	raw, err := s.Shelfmark.Search(ctx, report.Title, string(st.ContentType), 10)
+	if err != nil {
+		s.Log.Warn("search the file's own title", "request_id", req.ID, "err", err)
+		return false
+	}
+	series := str(st.Book["series_name"])
+	position, hasPosition := num(st.Book["series_position"])
+	for _, v := range raw {
+		b := ParseSearchBook(v)
+		if !epub.Matches(epub.Report{Title: b.Title, Authors: b.Authors}, b.Title, st.Authors) {
+			continue
+		}
+		if b.ID != "" && b.ID == req.BookID {
+			return true
+		}
+		if series != "" && hasPosition && b.SeriesName == series && b.SeriesPosition != nil && *b.SeriesPosition == position {
+			return true
+		}
+	}
+	return false
 }
 
 // checkCover keeps a good embedded cover and otherwise puts in the metadata cover, fetched
@@ -762,11 +799,8 @@ func (s *Service) checkCover(ctx context.Context, req store.Request, file string
 		s.Log.Warn("fetch metadata cover", "request_id", req.ID, "err", err)
 		return "; cover " + problem + " and the metadata cover could not be fetched"
 	}
-	// Any readable picture beats none; otherwise the replacement must itself be good.
-	replacement := coverProblem(data)
-	nothingToKeep := problem == "missing" || problem == "unreadable"
-	if replacement != "" && !(nothingToKeep && replacement != "unreadable" && replacement != "missing") {
-		return "; cover " + problem + " and the metadata cover is " + replacement
+	if !betterCover(cur.Data, data) {
+		return "; cover " + problem + " and the metadata cover is " + coverProblem(data)
 	}
 	if err := epub.SetCover(file, data, imageType(data)); err != nil {
 		s.Log.Warn("replace cover", "request_id", req.ID, "err", err)
