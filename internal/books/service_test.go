@@ -446,3 +446,38 @@ func TestSeries(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedReleaseOffersTheOnesSetAside(t *testing.T) {
+	sm := hailMary()
+	sm.releases = []any{
+		map[string]any{"title": "Andy Weir - Project Hail Mary (2021) [EPUB]", "protocol": "usenet", "size_bytes": 5e6, "source_id": "nzb"},
+		map[string]any{"title": "Project Hail Mary epub", "protocol": "http", "size_bytes": 5e6, "source_id": "direct"},
+	}
+	failed := shelfmark.Status{"error": {"$LAST": {Title: "Project Hail Mary", StatusMessage: "Aborted, unwanted extension detected"}}}
+	sm.statuses = []shelfmark.Status{{}, failed}
+	h := newHarness(t, sm)
+	ctx := context.Background()
+	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
+	reqs, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	h.run()
+
+	r := h.request(reqs[0].ID)
+	if r.Stage != store.StageNeedsChoice || !strings.Contains(r.Detail, "unwanted extension") {
+		t.Fatalf("after the only safe release failed: %+v", r)
+	}
+	choices, _ := h.svc.Choices(ctx, r.ID)
+	if len(choices) != 1 || choices[0].Release["source_id"] != "direct" || !choices[0].Soft {
+		t.Fatalf("choices = %+v", choices)
+	}
+	if err := h.svc.PickRelease(ctx, friend, r.ID, choices[0].Index); err != nil {
+		t.Fatal(err)
+	}
+	sm.statuses = []shelfmark.Status{{}, failed}
+	h.run()
+	if len(sm.downloads) != 2 || sm.downloads[1]["source_id"] != "direct" {
+		t.Fatalf("downloads = %v", sm.downloads)
+	}
+	if r := h.request(r.ID); r.Stage != store.StageFailed || !strings.HasPrefix(r.Detail, "No more releases to try") {
+		t.Errorf("with nothing left to offer: %+v", r)
+	}
+}

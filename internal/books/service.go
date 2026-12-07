@@ -306,6 +306,7 @@ type state struct {
 	QueuedAt    time.Time        `json:"queued_at,omitempty"`
 	StartedAt   time.Time        `json:"started_at,omitempty"`
 	Choices     []Choice         `json:"choices,omitempty"`
+	Spare       []Choice         `json:"spare,omitempty"`
 }
 
 // Choice is a release offered to the user when none passed every check.
@@ -399,14 +400,20 @@ func (s *Service) stepReleases(ctx context.Context, req store.Request, st state)
 	}
 	st.Book = book
 	cands := CheckReleases(st.ContentType, st.Language, book, releases, st.Search)
-	st.Queue = nil
+	if len(cands) == 0 {
+		return s.fail(ctx, req, "No downloads in a usable format")
+	}
+	st.Queue, st.Spare = nil, nil
 	for _, c := range cands {
-		if c.OK() {
+		switch {
+		case c.OK():
 			st.Queue = append(st.Queue, c.Release)
+		case len(st.Spare) < 3:
+			st.Spare = append(st.Spare, Choice{Index: c.Index, Title: tostring(c.Release["title"]), Problems: c.Problems, Soft: c.SoftOnly(), Release: c.Release})
 		}
 	}
 	if len(st.Queue) == 0 {
-		return s.askForRelease(ctx, req, st, cands)
+		return s.outOfReleases(ctx, req, st, "No download passed every check")
 	}
 	st.Step = "inspect"
 	return jobs.Again(0, st)
@@ -417,25 +424,19 @@ func isProviderDown(msg string) bool {
 	return strings.Contains(m, "no metadata provider configured") || strings.Contains(m, "not available")
 }
 
-// askForRelease offers the three best releases when none passed every check. Nothing is
-// downloaded until someone picks one.
-func (s *Service) askForRelease(ctx context.Context, req store.Request, st state, cands []Candidate) jobs.Result {
-	if len(cands) == 0 {
-		return s.fail(ctx, req, "No downloads in a usable format")
+// outOfReleases offers the best releases the checks set aside once no safe one is left to
+// try, and fails only when there are none. Nothing is downloaded until someone picks one.
+func (s *Service) outOfReleases(ctx context.Context, req store.Request, st state, detail string) jobs.Result {
+	if len(st.Spare) == 0 {
+		return s.fail(ctx, req, detail)
 	}
-	st.Choices = nil
-	for i, c := range cands {
-		if i == 3 {
-			break
-		}
-		st.Choices = append(st.Choices, Choice{Index: c.Index, Title: tostring(c.Release["title"]), Problems: c.Problems, Soft: c.SoftOnly(), Release: c.Release})
-	}
+	st.Choices, st.Spare = st.Spare, nil
 	payload, _ := json.Marshal(st)
 	if _, err := s.Store.EnqueueJob(ctx, store.Job{Kind: ChoiceKind, RequestID: req.ID, Payload: payload, RunAfter: s.now().Add(365 * 24 * time.Hour)}); err != nil {
 		return jobs.Result{Done: true, Err: err}
 	}
 	s.update(ctx, req.ID, func(r *store.Request) {
-		r.Stage, r.Detail = store.StageNeedsChoice, "No download passed every check; pick one or leave it"
+		r.Stage, r.Detail = store.StageNeedsChoice, detail+"; pick one or leave it"
 	})
 	return jobs.Finish()
 }
@@ -477,9 +478,12 @@ func (s *Service) PickRelease(ctx context.Context, c authz.Caller, requestID str
 		return err
 	}
 	var choice *Choice
+	var rest []Choice
 	for i := range st.Choices {
 		if st.Choices[i].Index == index {
 			choice = &st.Choices[i]
+		} else {
+			rest = append(rest, st.Choices[i])
 		}
 	}
 	if choice == nil {
@@ -490,7 +494,7 @@ func (s *Service) PickRelease(ctx context.Context, c authz.Caller, requestID str
 	}
 	s.Store.Audit(ctx, store.AuditEntry{Actor: c.DiscordID, Action: "pick_release", Target: requestID,
 		Result: fmt.Sprintf("%s (%s)", choice.Title, strings.Join(choice.Problems, "; "))})
-	st.Queue, st.Choices, st.Step = []map[string]any{choice.Release}, nil, "inspect"
+	st.Queue, st.Choices, st.Spare, st.Step = []map[string]any{choice.Release}, nil, rest, "inspect"
 	if err := s.Store.FinishJob(ctx, parked.ID); err != nil {
 		return err
 	}
@@ -540,7 +544,7 @@ func (s *Service) nextRelease(ctx context.Context, req store.Request, st state, 
 		if len(st.Failures) > 0 {
 			detail += ": " + short(strings.Join(st.Failures, "; "))
 		}
-		return s.fail(ctx, req, detail)
+		return s.outOfReleases(ctx, req, st, detail)
 	}
 	st.Step, st.Payload, st.TaskID = "inspect", nil, ""
 	return jobs.Again(0, st)
@@ -565,7 +569,7 @@ func (s *Service) stepInspect(ctx context.Context, req store.Request, st state) 
 			st.Queue = st.Queue[1:]
 		}
 		if len(st.Queue) == 0 {
-			return s.fail(ctx, req, "Every release failed the content check: "+short(verdict))
+			return s.outOfReleases(ctx, req, st, "Every release failed the content check: "+short(verdict))
 		}
 		return jobs.Again(0, st)
 	}
