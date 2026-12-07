@@ -99,6 +99,28 @@ func TestBestReleaseForHailMary(t *testing.T) {
 	}
 }
 
+// Hardcover files Emerald Green under its German series name, Edelstein-Trilogie, while every
+// English copy calls itself "The Ruby Red Trilogy, vol. 3".
+func TestTrilogyVolumeIsOneBook(t *testing.T) {
+	_, book, releases, search := loadFixture(t, "testdata/releases-series-name-translated.json")
+	verdicts := map[string]bool{}
+	for _, c := range CheckReleases(Ebook, "en", book, releases, search) {
+		verdicts[tostring(c.Release["title"])] = c.OK()
+	}
+	for title, want := range map[string]bool{
+		"Emerald green. (The ruby red trilogy, vol. 3.)": true,
+		"Emerald green : the Ruby Red Trilogy, Book 3":   true,
+		"Emerald Green (Ruby Red Trilogy Book 3)":        true,
+		"Ruby Red Trilogy Books 1-3":                     false,
+		"The Ruby Red Trilogy (Box Set)":                 false,
+		"Sapphire blue. (The ruby red trilogy, vol. 2.)": false,
+	} {
+		if got, ok := verdicts[title]; !ok || got != want {
+			t.Errorf("%q: OK = %v, want %v", title, got, want)
+		}
+	}
+}
+
 func TestSoftOnly(t *testing.T) {
 	for _, tc := range []struct {
 		problems []string

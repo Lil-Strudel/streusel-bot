@@ -16,6 +16,7 @@ def norm: ascii_downcase | gsub("&amp;"; "&") | gsub("\\s*&\\s*"; " and ")
                    then [$split[1]] else [] end) | map(phrase) | map(select(length > 0))) as $phrases
   | ("(?:^|[-–—:()\\[\\]{}|,/~+]\\s*" + ([$authors[][] | "|\\b\(.)\\s+"] | join("")) + ")") as $before
   | ("(?=\\s*[-–—()\\[\\]{}|,/~+]|\\s*$|\\s*:\\s*(?:(?:book|bk|vol|volume|(?:an? )?(?:novel|novella|short story|fable|memoir))\\b|[(\\[])"
+      + "|\\s*:[^:]*\\b(?:book|bk|vol|volume) ?\\d"
       + "|\\s+(?:by|epub|mobi|azw3|ebook|retail|unabridged|audiobook|m4b|mp3|\\d+ ?kbps|(?:19|20)\\d\\d)\\b"
       + ([$authors[][] | "|\\s+(?:and |& )?\(.)\\b"] | join("")) + ")") as $after
   | ([$b.title, ($b.series_name // ""), ($b.authors | join(" "))] | join(" ") | words) as $ours
@@ -48,6 +49,7 @@ def norm: ascii_downcase | gsub("&amp;"; "&") | gsub("\\s*&\\s*"; " and ")
       | ($text | norm) as $raw
       | ([$raw | scan("(?:#|\\bbook ?|\\bbk ?|\\bvol(?:ume)? ?)(\\d+)") | .[0] | tonumber]
          + (if $b.series_name then [$raw | scan(($b.series_name | phrase) + " (\\d{1,2})\\b") | .[0] | tonumber] else [] end)) as $nums
+      | ($b.series_position != null and ($nums | length) > 0 and all($nums[]; . == ($b.series_position | floor))) as $onevolume
       | . + {problems: (
           (if any($phrases[] as $p | $names[] | norm | test($before + $p + $after); .)
              then [] else ["title not in name"] end)
@@ -57,7 +59,7 @@ def norm: ascii_downcase | gsub("&amp;"; "&") | gsub("\\s*&\\s*"; " and ")
                 and (any($nums[]; . == ($b.series_position | floor)) | not)
              then ["series #\($nums | map(tostring) | join(",")), want #\($b.series_position | if . == floor then floor else . end)"] else [] end)
           + (if ($raw | test("(\\bbooks?|\\bvols?|\\bvolumes?|#) ?\\d+ ?(-|to|&|and) ?\\d+|complete (series|collection|saga|set)"))
-                or any($packwords[]; inlist($hay) and (inlist($ours) | not))
+                or any($packwords[]; inlist($hay) and (inlist($ours) | not) and ((IN("trilogy","duology") and $onevolume) | not))
              then ["several books"] else [] end)
           + [$badwords[] | select(inlist($hay) and (inlist($ours) | not)) | "bad copy: \(.)"]
           + (if any($foreign[] as $w | select($w | inlist($ours) | not) | $names[] | norm | tagged($w); .)

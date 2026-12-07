@@ -133,6 +133,11 @@ var taggedRes = func() map[string]*regexp2.Regexp {
 	return m
 }()
 
+// A trilogy's volume 3 is one book; the series kind only marks a pack when no single volume
+// is named. Metadata often files the series under a translated name, so the word cannot be
+// expected among the book's own.
+var seriesKinds = []string{"trilogy", "duology"}
+
 var (
 	generic   = []string{"edition", "deluxe", "illustrated", "anniversary", "annotated", "novel", "special", "collector", "collectors", "unabridged", "book", "volume", "vol", "part"}
 	packWords = []string{"collection", "coleccion", "omnibus", "boxset", "box", "boxed", "bundle", "books", "tomos", "integrale", "trilogy", "duology", "anthology", "compendium"}
@@ -188,6 +193,7 @@ func CheckReleases(ct ContentType, lang string, book map[string]any, releases []
 
 	before := `(?:^|[-–—:()\[\]{}|,/~+]\s*`
 	after := `(?=\s*[-–—()\[\]{}|,/~+]|\s*$|\s*:\s*(?:(?:book|bk|vol|volume|(?:an? )?(?:novel|novella|short story|fable|memoir))\b|[(\[])` +
+		`|\s*:[^:]*\b(?:book|bk|vol|volume) ?\d` +
 		`|\s+(?:by|epub|mobi|azw3|ebook|retail|unabridged|audiobook|m4b|mp3|\d+ ?kbps|(?:19|20)\d\d)\b`
 	for _, a := range authors {
 		for _, w := range a {
@@ -321,8 +327,9 @@ func CheckReleases(ct ContentType, lang string, book map[string]any, releases []
 			problems = append(problems, fmt.Sprintf("series #%s, want #%s", strings.Join(got, ","), formatNumber(want)))
 		}
 		several := test(reRange, raw)
+		oneVolume := hasPosition && len(nums) > 0 && allEqual(nums, math.Floor(position))
 		for _, w := range packWords {
-			if inlist(w, hay) && !inlist(w, ours) {
+			if inlist(w, hay) && !inlist(w, ours) && !(oneVolume && inlist(w, seriesKinds)) {
 				several = true
 			}
 		}
@@ -437,6 +444,15 @@ func numbers(ss []string) []float64 {
 		}
 	}
 	return out
+}
+
+func allEqual(ns []float64, x float64) bool {
+	for _, n := range ns {
+		if n != x {
+			return false
+		}
+	}
+	return true
 }
 
 func containsNum(ns []float64, x float64) bool {
