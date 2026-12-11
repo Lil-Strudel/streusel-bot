@@ -206,3 +206,32 @@ func TestAddCoverRejectsUnknownTypes(t *testing.T) {
 		t.Error("file changed")
 	}
 }
+
+// A library epub is often a hardlink to a file a torrent client is seeding. Writing into it
+// in place would change the seeded data and fail the torrent's piece checks, so every change
+// must leave the other link untouched.
+func TestWritesLeaveHardlinkedCopiesAlone(t *testing.T) {
+	dir := t.TempDir()
+	seeded, library := filepath.Join(dir, "torrent.epub"), filepath.Join(dir, "library.epub")
+	writeEpubFiles(t, seeded, map[string]string{"OEBPS/content.opf": epub2Cover, "OEBPS/images/My Cover.jpg": "OLD"})
+	if err := os.Link(seeded, library); err != nil {
+		t.Skip("hardlinks unsupported:", err)
+	}
+	original, _ := os.ReadFile(seeded)
+
+	if _, err := Fix(library, Meta{Title: "New Title", Authors: []string{"Someone"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceCoverImage(library, "OEBPS/images/My Cover.jpg", []byte("NEW")); err != nil {
+		t.Fatal(err)
+	}
+
+	if now, _ := os.ReadFile(seeded); string(now) != string(original) {
+		t.Fatal("the seeded copy changed")
+	}
+	a, _ := os.Stat(seeded)
+	b, _ := os.Stat(library)
+	if os.SameFile(a, b) {
+		t.Fatal("the library copy is still the seeded file")
+	}
+}
