@@ -169,3 +169,22 @@ func TestInspectMatchesRunbookJQ(t *testing.T) {
 		}
 	}
 }
+
+func TestOneBookInSeveralFormatsIsNotSeveralBooks(t *testing.T) {
+	release := func(files float64, formats []any) any {
+		extra := map[string]any{"files": files}
+		if formats != nil {
+			extra["formats"] = formats
+		}
+		return map[string]any{"title": "Andy Weir - Project Hail Mary (2021) [EPUB]", "protocol": "usenet", "size_bytes": 5e6, "extra": extra}
+	}
+	three := []any{"epub", "mobi", "azw3"}
+	cands := CheckReleases(Ebook, "en", hailMary().book, []any{release(4, three), release(4, nil), release(6, three)}, nil)
+	several := map[int]bool{}
+	for _, c := range cands {
+		several[c.Index] = strings.Contains(strings.Join(c.Problems, ";"), "several books")
+	}
+	if several[0] || !several[1] || !several[2] {
+		t.Errorf("several books by index = %v", several)
+	}
+}

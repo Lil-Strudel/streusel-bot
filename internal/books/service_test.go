@@ -345,11 +345,12 @@ func TestStuckTorrentFallsBackToUsenet(t *testing.T) {
 	// m4b ranks above mp3, so a stuck m4b torrent is followed by the mp3 on usenet rather
 	// than by the next torrent.
 	sm.releases = []any{
-		map[string]any{"title": "Andy Weir - Project Hail Mary m4b", "protocol": "torrent", "seeders": 50.0, "size_bytes": 5e8, "source_id": "tor"},
-		map[string]any{"title": "Andy Weir - Project Hail Mary m4b", "protocol": "torrent", "seeders": 40.0, "size_bytes": 5e8, "source_id": "tor2"},
+		map[string]any{"title": "Andy Weir - Project Hail Mary m4b", "protocol": "torrent", "indexer": "1337x", "seeders": 50.0, "size_bytes": 5e8, "source_id": "tor"},
+		map[string]any{"title": "Andy Weir - Project Hail Mary m4b", "protocol": "torrent", "indexer": "1337x", "seeders": 40.0, "size_bytes": 5e8, "source_id": "tor2"},
 		map[string]any{"title": "Andy Weir - Project Hail Mary mp3", "protocol": "usenet", "size_bytes": 4.5e8, "source_id": "nzb"},
 	}
 	h := newHarness(t, sm)
+	h.svc.PublicIndexers = map[string]bool{"1337x": true}
 	ctx := context.Background()
 	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Audiobook})
 	reqs, err := h.get(ctx, friend, []string{"hc-1"}, Audiobook, "", Overrides{})
@@ -479,5 +480,152 @@ func TestFailedReleaseOffersTheOnesSetAside(t *testing.T) {
 	}
 	if r := h.request(r.ID); r.Stage != store.StageFailed || !strings.HasPrefix(r.Detail, "No more releases to try") {
 		t.Errorf("with nothing left to offer: %+v", r)
+	}
+}
+
+var admin = authz.Caller{DiscordID: "admin", Tier: authz.Admin}
+
+// privateHarness offers one public torrent with a hard problem and private releases that
+// pass every check, from an indexer that is not on the public list.
+func privateHarness(t *testing.T, extra ...map[string]any) (*harness, *[][]Choice, *[]string) {
+	sm := hailMary()
+	sm.releases = []any{
+		map[string]any{"title": "Project Hail Mary (German Edition) epub", "protocol": "torrent", "indexer": "1337x", "seeders": 9.0, "size_bytes": 5e6, "source_id": "public-de"},
+		map[string]any{"title": "Andy Weir - Project Hail Mary (2021) [EPUB]", "protocol": "torrent", "indexer": "MyAnonamouse", "seeders": 30.0, "size_bytes": 5e6, "source_id": "mam-1"},
+		map[string]any{"title": "Project Hail Mary - Andy Weir [ENG / EPUB MOBI AZW3]", "protocol": "torrent", "indexer": "MyAnonamouse", "seeders": 12.0, "size_bytes": 6e6, "source_id": "mam-2",
+			"extra": map[string]any{"files": 4.0, "formats": []any{"epub", "mobi", "azw3"}}},
+	}
+	for _, r := range extra {
+		sm.releases = append(sm.releases, r)
+	}
+	h := newHarness(t, sm)
+	h.svc.PublicIndexers = map[string]bool{"1337x": true}
+	var asked [][]Choice
+	var details []string
+	h.svc.AskAdmin = func(_ context.Context, _ store.Request, ch []Choice) { asked = append(asked, ch) }
+	h.svc.Notify = func(_ context.Context, r store.Request) { details = append(details, r.Detail) }
+	return h, &asked, &details
+}
+
+func TestPrivateReleaseWaitsForTheAdmin(t *testing.T) {
+	h, asked, details := privateHarness(t)
+	ctx := context.Background()
+	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
+	reqs, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	h.run()
+
+	r := h.request(reqs[0].ID)
+	if r.Stage != store.StageAwaitApproval || len(h.sm.downloads) != 0 {
+		t.Fatalf("request = %+v, downloads = %v", r, h.sm.downloads)
+	}
+	if len(*asked) != 1 || len((*asked)[0]) != 2 {
+		t.Fatalf("admin was offered %+v", *asked)
+	}
+	for _, c := range (*asked)[0] {
+		if !c.Private || c.Soft {
+			t.Errorf("offered as %+v", c)
+		}
+	}
+	if choices, _ := h.svc.Choices(ctx, r.ID); len(choices) != 0 {
+		t.Fatalf("the requester's card would show %+v", choices)
+	}
+	pick := (*asked)[0][0].Index
+	if err := h.svc.PickRelease(ctx, friend, r.ID, pick); !errors.Is(err, authz.ErrDenied) {
+		t.Fatalf("requester picked a private release: %v", err)
+	}
+	if err := h.svc.DeclinePrivate(ctx, friend, r.ID); !errors.Is(err, authz.ErrDenied) {
+		t.Fatalf("requester declined for the admin: %v", err)
+	}
+	if err := h.svc.PickRelease(ctx, admin, r.ID, pick); err != nil {
+		t.Fatal(err)
+	}
+	h.sm.statuses = []shelfmark.Status{{}}
+	h.run()
+	if len(h.sm.downloads) != 1 || h.sm.downloads[0]["source_id"] != "mam-1" {
+		t.Fatalf("downloads = %v", h.sm.downloads)
+	}
+	for _, d := range *details {
+		if strings.Contains(d, "Andy Weir - Project Hail Mary") || strings.Contains(d, "ENG / EPUB") {
+			t.Errorf("the requester's card named a private release: %q", d)
+		}
+	}
+}
+
+func TestDeclinedPrivateReleasesFallBackToTheRequester(t *testing.T) {
+	h, asked, _ := privateHarness(t)
+	ctx := context.Background()
+	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
+	reqs, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	h.run()
+	if len(*asked) != 1 {
+		t.Fatalf("asked = %v", *asked)
+	}
+	if err := h.svc.DeclinePrivate(ctx, admin, reqs[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	r := h.request(reqs[0].ID)
+	choices, _ := h.svc.Choices(ctx, r.ID)
+	if r.Stage != store.StageNeedsChoice || len(choices) != 1 || choices[0].Release["source_id"] != "public-de" {
+		t.Fatalf("after decline: %+v, choices %+v", r, choices)
+	}
+	if err := h.svc.DeclinePrivate(ctx, admin, r.ID); err == nil {
+		t.Error("declined twice")
+	}
+}
+
+func TestPublicReleaseGoesFirst(t *testing.T) {
+	h, asked, _ := privateHarness(t, map[string]any{"title": "Andy Weir - Project Hail Mary (2021) [EPUB]", "protocol": "usenet", "indexer": "NZBgeek", "size_bytes": 5e6, "source_id": "nzb"})
+	ctx := context.Background()
+	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
+	h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	h.sm.statuses = []shelfmark.Status{{}}
+	h.run()
+	if len(*asked) != 0 || len(h.sm.downloads) != 1 || h.sm.downloads[0]["source_id"] != "nzb" {
+		t.Fatalf("asked = %v, downloads = %v", *asked, h.sm.downloads)
+	}
+}
+
+func TestStuckPrivateTorrentIsNotCancelled(t *testing.T) {
+	h, asked, _ := privateHarness(t)
+	ctx := context.Background()
+	h.svc.Find(ctx, FindArgs{Title: "Project Hail Mary", Format: Ebook})
+	reqs, _ := h.get(ctx, friend, []string{"hc-1"}, Ebook, "", Overrides{})
+	h.run()
+	if err := h.svc.PickRelease(ctx, admin, reqs[0].ID, (*asked)[0][0].Index); err != nil {
+		t.Fatal(err)
+	}
+	stuck := shelfmark.Status{"downloading": {"$LAST": {Title: "Project Hail Mary", Progress: 0, StatusMessage: "0 seeds"}}}
+	h.sm.statuses = []shelfmark.Status{{}}
+	for i := 0; i < 40; i++ {
+		h.sm.statuses = append(h.sm.statuses, stuck)
+	}
+	h.sm.statuses = append(h.sm.statuses, shelfmark.Status{"error": {"$LAST": {Title: "Project Hail Mary", StatusMessage: "stalled"}}})
+	h.run()
+	if len(h.sm.cancels) != 0 || len(h.sm.downloads) != 1 {
+		t.Fatalf("cancels = %v, downloads = %v", h.sm.cancels, h.sm.downloads)
+	}
+	if len(h.alerts) != 1 || !strings.Contains(h.alerts[0], "no seeds") {
+		t.Fatalf("alerts = %v", h.alerts)
+	}
+	if len(*asked) != 2 || len((*asked)[1]) != 1 || (*asked)[1][0].Release["source_id"] != "mam-2" {
+		t.Fatalf("after the approved torrent failed, the admin was offered %+v", *asked)
+	}
+}
+
+func TestUnlistedIndexerIsPrivate(t *testing.T) {
+	s := &Service{PublicIndexers: map[string]bool{"1337x": true}}
+	for _, c := range []struct {
+		release map[string]any
+		want    bool
+	}{
+		{map[string]any{"protocol": "torrent", "indexer": "1337X"}, false},
+		{map[string]any{"protocol": "torrent", "indexer": "SomeNewTracker"}, true},
+		{map[string]any{"protocol": "torrent"}, true},
+		{map[string]any{"protocol": "usenet", "indexer": "NZBgeek"}, false},
+		{map[string]any{"protocol": "http"}, false},
+	} {
+		if got := s.isPrivate(c.release); got != c.want {
+			t.Errorf("isPrivate(%v) = %v", c.release, got)
+		}
 	}
 }

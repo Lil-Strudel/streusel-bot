@@ -51,8 +51,14 @@ type Service struct {
 	Notify func(ctx context.Context, r store.Request)
 	// AlertAdmin tells the admin about something that needs a person.
 	AlertAdmin func(ctx context.Context, text string)
-	Log        *slog.Logger
-	Now        func() time.Time
+	// AskAdmin offers the admin, and only the admin, the private-tracker releases for a
+	// request.
+	AskAdmin func(ctx context.Context, r store.Request, choices []Choice)
+	// PublicIndexers are the indexers, lowercased, whose torrents anyone may download. A
+	// torrent from any other indexer is from a private tracker.
+	PublicIndexers map[string]bool
+	Log            *slog.Logger
+	Now            func() time.Time
 
 	// releases serialises release listings: each searches every indexer for minutes.
 	releases sync.Mutex
@@ -307,6 +313,9 @@ type state struct {
 	StartedAt   time.Time        `json:"started_at,omitempty"`
 	Choices     []Choice         `json:"choices,omitempty"`
 	Spare       []Choice         `json:"spare,omitempty"`
+	// Private holds the private-tracker releases that passed every check, for the admin.
+	Private      []Choice `json:"private,omitempty"`
+	StallAlerted bool     `json:"stall_alerted,omitempty"`
 }
 
 // Choice is a release offered to the user when none passed every check.
@@ -315,7 +324,24 @@ type Choice struct {
 	Title    string         `json:"title"`
 	Problems []string       `json:"problems"`
 	Soft     bool           `json:"soft"`
+	Private  bool           `json:"private,omitempty"`
 	Release  map[string]any `json:"release"`
+}
+
+// isPrivate reports a release from a private tracker. It fails closed: a torrent from an
+// indexer not listed as public is private, so a tracker added to Prowlarr later never
+// reaches anyone but the admin.
+func (s *Service) isPrivate(release map[string]any) bool {
+	return release["protocol"] == "torrent" && !s.PublicIndexers[strings.ToLower(tostring(release["indexer"]))]
+}
+
+// releaseLabel names a release on the requester's card. A private tracker's release names
+// are not shown: what such a tracker holds is not to be discussed with non-members.
+func (s *Service) releaseLabel(release map[string]any) string {
+	if s.isPrivate(release) {
+		return "the release the admin approved"
+	}
+	return short(tostring(release["title"]))
 }
 
 // Handle runs one step of a book job.
@@ -403,13 +429,19 @@ func (s *Service) stepReleases(ctx context.Context, req store.Request, st state)
 	if len(cands) == 0 {
 		return s.fail(ctx, req, "No downloads in a usable format")
 	}
-	st.Queue, st.Spare = nil, nil
+	st.Queue, st.Spare, st.Private = nil, nil, nil
 	for _, c := range cands {
+		choice := Choice{Index: c.Index, Title: tostring(c.Release["title"]), Problems: c.Problems, Soft: c.SoftOnly(), Release: c.Release}
 		switch {
+		case s.isPrivate(c.Release):
+			if c.OK() && len(st.Private) < 3 {
+				choice.Private, choice.Soft = true, false
+				st.Private = append(st.Private, choice)
+			}
 		case c.OK():
 			st.Queue = append(st.Queue, c.Release)
 		case len(st.Spare) < 3:
-			st.Spare = append(st.Spare, Choice{Index: c.Index, Title: tostring(c.Release["title"]), Problems: c.Problems, Soft: c.SoftOnly(), Release: c.Release})
+			st.Spare = append(st.Spare, choice)
 		}
 	}
 	if len(st.Queue) == 0 {
@@ -424,31 +456,55 @@ func isProviderDown(msg string) bool {
 	return strings.Contains(m, "no metadata provider configured") || strings.Contains(m, "not available")
 }
 
-// outOfReleases offers the best releases the checks set aside once no safe one is left to
-// try, and fails only when there are none. Nothing is downloaded until someone picks one.
+// outOfReleases hands the request to a person once no safe public release is left to try.
 func (s *Service) outOfReleases(ctx context.Context, req store.Request, st state, detail string) jobs.Result {
-	if len(st.Spare) == 0 {
-		return s.fail(ctx, req, detail)
-	}
-	st.Choices, st.Spare = st.Spare, nil
-	payload, _ := json.Marshal(st)
-	if _, err := s.Store.EnqueueJob(ctx, store.Job{Kind: ChoiceKind, RequestID: req.ID, Payload: payload, RunAfter: s.now().Add(365 * 24 * time.Hour)}); err != nil {
+	if err := s.offer(ctx, req, st, detail); err != nil {
 		return jobs.Result{Done: true, Err: err}
 	}
-	s.update(ctx, req.ID, func(r *store.Request) {
-		r.Stage, r.Detail = store.StageNeedsChoice, detail+"; pick one or leave it"
-	})
 	return jobs.Finish()
+}
+
+// offer parks the request until someone picks a release. Private-tracker releases go to the
+// admin first; then the releases the checks set aside go to the requester. With neither the
+// request fails. Nothing is downloaded until someone picks one.
+func (s *Service) offer(ctx context.Context, req store.Request, st state, detail string) error {
+	stage, cardDetail := store.StageNeedsChoice, detail+"; pick one or leave it"
+	switch {
+	case len(st.Private) > 0:
+		st.Choices, st.Private = st.Private, nil
+		stage, cardDetail = store.StageAwaitApproval, "Waiting for the admin to approve a download"
+	case len(st.Spare) > 0:
+		st.Choices, st.Spare = st.Spare, nil
+	default:
+		s.fail(ctx, req, detail)
+		return nil
+	}
+	payload, _ := json.Marshal(st)
+	if _, err := s.Store.EnqueueJob(ctx, store.Job{Kind: ChoiceKind, RequestID: req.ID, Payload: payload, RunAfter: s.now().Add(365 * 24 * time.Hour)}); err != nil {
+		return err
+	}
+	r := s.update(ctx, req.ID, func(r *store.Request) { r.Stage, r.Detail = stage, cardDetail })
+	if stage == store.StageAwaitApproval && s.AskAdmin != nil {
+		s.AskAdmin(ctx, r, st.Choices)
+	}
+	return nil
 }
 
 // ChoiceKind parks a job's state while it waits for someone to pick a release. It never runs
 // on its own; PickRelease consumes it.
 const ChoiceKind = "book_choice"
 
-// Choices returns the releases waiting for a pick on a request.
+// Choices returns the releases waiting for the requester's pick on a request. Releases
+// waiting for the admin are never among them.
 func (s *Service) Choices(ctx context.Context, requestID string) ([]Choice, error) {
 	st, _, err := s.parked(ctx, requestID)
-	return st.Choices, err
+	var out []Choice
+	for _, c := range st.Choices {
+		if !c.Private {
+			out = append(out, c)
+		}
+	}
+	return out, err
 }
 
 func (s *Service) parked(ctx context.Context, requestID string) (state, store.Job, error) {
@@ -464,7 +520,8 @@ func (s *Service) parked(ctx context.Context, requestID string) (state, store.Jo
 }
 
 // PickRelease resumes a parked job with the release the user chose. Releases with only soft
-// problems may be picked by the requester; anything else needs the admin.
+// problems may be picked by the requester; anything else, and every private-tracker
+// release, needs the admin.
 func (s *Service) PickRelease(ctx context.Context, c authz.Caller, requestID string, index int) error {
 	req, err := s.Store.GetRequest(ctx, requestID)
 	if err != nil {
@@ -489,12 +546,17 @@ func (s *Service) PickRelease(ctx context.Context, c authz.Caller, requestID str
 	if choice == nil {
 		return fmt.Errorf("that release is no longer offered")
 	}
-	if !choice.Soft && c.Tier != authz.Admin {
+	if (choice.Private || !choice.Soft) && c.Tier != authz.Admin {
 		return &authz.DeniedError{Tool: "pick_release", Have: c.Tier, Need: authz.Admin}
 	}
 	s.Store.Audit(ctx, store.AuditEntry{Actor: c.DiscordID, Action: "pick_release", Target: requestID,
 		Result: fmt.Sprintf("%s (%s)", choice.Title, strings.Join(choice.Problems, "; "))})
-	st.Queue, st.Choices, st.Spare, st.Step = []map[string]any{choice.Release}, nil, rest, "inspect"
+	if choice.Private {
+		st.Private = rest
+	} else {
+		st.Spare = rest
+	}
+	st.Queue, st.Choices, st.Step = []map[string]any{choice.Release}, nil, "inspect"
 	if err := s.Store.FinishJob(ctx, parked.ID); err != nil {
 		return err
 	}
@@ -502,8 +564,35 @@ func (s *Service) PickRelease(ctx context.Context, c authz.Caller, requestID str
 	if _, err := s.Store.EnqueueJob(ctx, store.Job{Kind: JobKind, RequestID: requestID, Payload: payload}); err != nil {
 		return err
 	}
-	s.update(ctx, requestID, func(r *store.Request) { r.Stage, r.Detail = store.StageSearching, "Checking "+short(choice.Title) })
+	s.update(ctx, requestID, func(r *store.Request) {
+		r.Stage, r.Detail = store.StageSearching, "Checking "+s.releaseLabel(choice.Release)
+	})
 	return nil
+}
+
+// DeclinePrivate turns down the private-tracker releases offered to the admin. The request
+// moves on to the releases set aside for the requester, or fails.
+func (s *Service) DeclinePrivate(ctx context.Context, c authz.Caller, requestID string) error {
+	if c.Tier != authz.Admin {
+		return &authz.DeniedError{Tool: "decline_private", Have: c.Tier, Need: authz.Admin}
+	}
+	req, err := s.Store.GetRequest(ctx, requestID)
+	if err != nil {
+		return err
+	}
+	st, parked, err := s.parked(ctx, requestID)
+	if err != nil {
+		return err
+	}
+	if len(st.Choices) == 0 || !st.Choices[0].Private {
+		return fmt.Errorf("nothing is waiting for the admin on that request")
+	}
+	s.Store.Audit(ctx, store.AuditEntry{Actor: c.DiscordID, Action: "decline_private", Target: requestID})
+	if err := s.Store.FinishJob(ctx, parked.ID); err != nil {
+		return err
+	}
+	st.Choices = nil
+	return s.offer(ctx, req, st, "No download passed every check")
 }
 
 // buildPayload copies the book's own metadata onto the release. Shelfmark names the library
@@ -605,16 +694,9 @@ func (s *Service) stepQueue(ctx context.Context, req store.Request, st state) jo
 	st.TaskID, st.Step, st.QueuedAt = id, "watch", s.now()
 	s.Store.Audit(ctx, store.AuditEntry{Actor: req.RequesterID, Action: "queue_book", Target: req.ID, Result: tostring(st.Payload["title"])})
 	s.update(ctx, req.ID, func(r *store.Request) {
-		r.ShelfmarkTaskID, r.Stage, r.Detail = id, store.StageDownloading, "Queued "+short(releaseName(st.Queue))
+		r.ShelfmarkTaskID, r.Stage, r.Detail = id, store.StageDownloading, "Queued "+s.releaseLabel(st.Queue[0])
 	})
 	return jobs.Again(30*time.Second, st)
-}
-
-func releaseName(q []map[string]any) string {
-	if len(q) == 0 {
-		return ""
-	}
-	return tostring(q[0]["title"])
 }
 
 func (s *Service) stepWatch(ctx context.Context, req store.Request, st state) jobs.Result {
@@ -630,7 +712,15 @@ func (s *Service) stepWatch(ctx context.Context, req store.Request, st state) jo
 	case "queued", "resolving", "locating", "downloading":
 		waited := s.now().Sub(st.QueuedAt)
 		// The seeder count in the release list comes from the indexer and is often stale.
-		if state == "downloading" && task.Progress == 0 && strings.Contains(task.StatusMessage, "0 seeds") && waited > 10*time.Minute {
+		stuck := state == "downloading" && task.Progress == 0 && strings.Contains(task.StatusMessage, "0 seeds") && waited > 10*time.Minute
+		// A private tracker counts an abandoned torrent against the member, so the admin
+		// decides what happens to one instead.
+		if stuck && s.isPrivate(st.Queue[0]) {
+			if !st.StallAlerted && s.AlertAdmin != nil {
+				s.AlertAdmin(ctx, fmt.Sprintf("%s: the private-tracker torrent you approved has had no seeds for 10 minutes. Streusel will not cancel it or try another torrent by itself; a reseed request on the tracker may help.", req.Title))
+			}
+			st.StallAlerted = true
+		} else if stuck {
 			if err := s.Shelfmark.Cancel(ctx, st.TaskID); err != nil {
 				return jobs.Retry(time.Minute, err)
 			}

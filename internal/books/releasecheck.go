@@ -355,7 +355,7 @@ func CheckReleases(ct ContentType, lang string, book map[string]any, releases []
 		if otherLanguage {
 			problems = append(problems, "other language")
 		}
-		if files, ok := tonumber(orElse(field(r, "extra", "files"), 0.0)); ct == Ebook && ok && files > 3 {
+		if files, ok := tonumber(orElse(field(r, "extra", "files"), 0.0)); ct == Ebook && ok && files > float64(ebookFileLimit(r)) {
 			problems = append(problems, fmt.Sprintf("several books (%s files)", tostring(field(r, "extra", "files"))))
 		}
 		if test(reWebSerial, asciiDowncase(tostring(orElse(field(r, "extra", "publisher"), "")))) {
@@ -530,4 +530,12 @@ func InspectProblems(ct ContentType, inspect map[string]any) string {
 		return "OK"
 	}
 	return strings.Join(problems, "; ")
+}
+
+// ebookFileLimit is how many files one ebook's release may hold before it looks like several
+// books. Private trackers ship one book in every format they have (epub, mobi, azw3, pdf),
+// so each format the indexer lists allows one more file.
+func ebookFileLimit(r map[string]any) int {
+	formats, _ := field(r, "extra", "formats").([]any)
+	return max(3, len(formats)+2)
 }
