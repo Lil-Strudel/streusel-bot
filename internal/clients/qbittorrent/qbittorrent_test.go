@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestLoginRefused(t *testing.T) {
@@ -39,5 +40,26 @@ func TestTorrent(t *testing.T) {
 	}
 	if !tor.Stalled() || tor.Progress != 0.43 {
 		t.Errorf("torrent = %+v", tor)
+	}
+}
+
+func TestUnsatisfied(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "s", Path: "/"})
+			w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			if r.URL.Query().Get("tag") != "private" {
+				t.Errorf("tag = %q", r.URL.Query().Get("tag"))
+			}
+			w.Write([]byte(`[{"seeding_time":0},{"seeding_time":259199},{"seeding_time":259200},{"seeding_time":900000}]`))
+		}
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, "u", "p", nil)
+	n, err := c.Unsatisfied(context.Background(), "private", 72*time.Hour)
+	if err != nil || n != 2 {
+		t.Errorf("unsatisfied = %d, %v", n, err)
 	}
 }

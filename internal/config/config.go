@@ -54,6 +54,9 @@ type Config struct {
 	ActionKey         string
 	LibraryRoot       string
 	KavitaBookLibrary int
+	// PublicTorrentIndexers are the Prowlarr indexers, lowercased, whose torrents anyone may
+	// download. Torrents from every other indexer are treated as a private tracker's.
+	PublicTorrentIndexers []string
 }
 
 type reader struct {
@@ -182,6 +185,11 @@ func Load() (Config, error) {
 	c.ActionKey = r.req("ACTION_HMAC_KEY")
 	c.LibraryRoot = r.str("LIBRARY_ROOT", "/data/media/books")
 	c.KavitaBookLibrary = int(r.num("KAVITA_BOOK_LIBRARY_ID", 2))
+	for _, name := range strings.Split(r.str("PUBLIC_TORRENT_INDEXERS", ""), ",") {
+		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+			c.PublicTorrentIndexers = append(c.PublicTorrentIndexers, name)
+		}
+	}
 
 	var errs []string
 	if len(r.missing) > 0 {

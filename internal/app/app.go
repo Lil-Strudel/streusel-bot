@@ -63,6 +63,10 @@ type App struct {
 	// eval harness.
 	Notify     func(ctx context.Context, r store.Request)
 	AlertAdmin func(ctx context.Context, text string)
+	AskAdmin   func(ctx context.Context, r store.Request, choices []books.Choice)
+	// unsatisfied counts the private torrents not yet seeded for 72 hours; nil with fake
+	// backends.
+	unsatisfied func(ctx context.Context) (int, error)
 }
 
 // Provider builds the configured model provider.
@@ -86,6 +90,10 @@ func Build(ctx context.Context, c config.Config, log *slog.Logger, provider llm.
 	a.AlertAdmin = func(_ context.Context, text string) { log.Warn("admin alert", "text", text) }
 	notify := func(ctx context.Context, r store.Request) { a.Notify(ctx, r) }
 	alert := func(ctx context.Context, text string) { a.AlertAdmin(ctx, text) }
+	a.AskAdmin = func(_ context.Context, r store.Request, _ []books.Choice) {
+		log.Warn("private-tracker releases wait for the admin", "request_id", r.ID)
+	}
+	ask := func(ctx context.Context, r store.Request, choices []books.Choice) { a.AskAdmin(ctx, r, choices) }
 
 	if c.DatabaseURL != "" {
 		pg, err := store.Open(ctx, c.DatabaseURL)
@@ -151,6 +159,7 @@ func Build(ctx context.Context, c config.Config, log *slog.Logger, provider llm.
 			return nil, nil, err
 		}
 		sm, scanner, a.seerr = shelf, kav, sr
+		a.unsatisfied = func(ctx context.Context) (int, error) { return qb.Unsatisfied(ctx, "private", 72*time.Hour) }
 		a.Media.Seerr, a.Media.Sonarr, a.Media.Radarr, a.Media.QBit, a.Media.SAB = sr, son, rad, qb, sab
 		a.Pingers = map[string]Pinger{"shelfmark": shelf, "seerr": sr, "sonarr": son, "radarr": rad,
 			"qbittorrent": qb, "sabnzbd": sab, "kavita": kav, "jellyfin": jf}
@@ -158,7 +167,8 @@ func Build(ctx context.Context, c config.Config, log *slog.Logger, provider llm.
 
 	a.Books = &books.Service{
 		Shelfmark: sm, Store: a.Store, Budget: a.Budget, LibraryRoot: libraryRoot,
-		Notify: notify, AlertAdmin: alert, Log: log,
+		Notify: notify, AlertAdmin: alert, AskAdmin: ask, Log: log,
+		PublicIndexers: map[string]bool{},
 		Kavita: &books.Debouncer{Delay: 2 * time.Minute, Fn: func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
@@ -166,6 +176,10 @@ func Build(ctx context.Context, c config.Config, log *slog.Logger, provider llm.
 				log.Error("kavita scan", "err", err)
 			}
 		}},
+	}
+
+	for _, name := range c.PublicTorrentIndexers {
+		a.Books.PublicIndexers[name] = true
 	}
 
 	a.Deps = tools.Deps{Media: a.Media, Books: a.Books, Store: a.Store, Confirm: a.Confirm}
@@ -229,6 +243,8 @@ func (a *App) Serve(ctx context.Context, bot *discord.Bot) error {
 		Log: a.Log, MinEdit: 5 * time.Second, Busy: bot.Busy}
 	a.Notify = bot.Tracker.Notify
 	a.AlertAdmin = bot.AlertAdmin
+	a.AskAdmin = bot.AskAdmin
+	bot.Unsatisfied = a.unsatisfied
 	if err := bot.Open(ctx); err != nil {
 		return fmt.Errorf("discord: %w", err)
 	}

@@ -102,6 +102,24 @@ func (c *Client) Torrent(ctx context.Context, hash string) (*Torrent, error) {
 	return &out[0], nil
 }
 
+// Unsatisfied counts the torrents tagged tag that have seeded for less than minSeed, unfinished
+// ones included. Private trackers cap how many of these a member may hold at once.
+func (c *Client) Unsatisfied(ctx context.Context, tag string, minSeed time.Duration) (int, error) {
+	var out []struct {
+		SeedingTime int64 `json:"seeding_time"`
+	}
+	if err := c.do(ctx, httpx.Request{Method: http.MethodGet, Path: "/api/v2/torrents/info", Query: url.Values{"tag": {tag}}}, &out); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, t := range out {
+		if time.Duration(t.SeedingTime)*time.Second < minSeed {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (c *Client) Ping(ctx context.Context) error {
 	return c.do(ctx, httpx.Request{Method: http.MethodGet, Path: "/api/v2/app/version"}, nil)
 }

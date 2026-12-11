@@ -56,3 +56,16 @@ func TestOpenAIProviderNeedsBaseURL(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPublicTorrentIndexers(t *testing.T) {
+	base(t)
+	t.Setenv("BACKENDS", "fake")
+	t.Setenv("PUBLIC_TORRENT_INDEXERS", " 1337x, The Pirate Bay ,,")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.PublicTorrentIndexers, "|") != "1337x|the pirate bay" {
+		t.Errorf("public torrent indexers = %q", c.PublicTorrentIndexers)
+	}
+}

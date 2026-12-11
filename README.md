@@ -32,6 +32,13 @@ repo under `docs/src/operations/streusel.md`. The design is in [docs/plan.md](do
   job: search rules, release checks (a port of the runbook's jq), content inspection,
   queueing, stall handling, and then always the epub metadata fix (a port of
   `scripts/epub-metadata.py`), a cover check and a Kavita scan.
+- **Private trackers are the admin's.** A torrent from an indexer not listed in
+  `PUBLIC_TORRENT_INDEXERS` is treated as a private tracker's. Its releases are never queued
+  on their own: once no public release is left, the request waits while the admin gets a DM
+  with the private releases, how many private torrents have not yet seeded for 72 hours,
+  and buttons to use one or decline. Nobody else can pick one, the requester's card never
+  names one, and a stuck one is not cancelled, because a private tracker counts an
+  abandoned torrent against the member.
 - **No duplicates or omnibus surprises.** Ebooks already in the library (matched by author
   folder and file name) are skipped unless someone asks for a fresh copy, and a series
   entry named after the series itself, a one-volume edition often listed as book 1, is set
@@ -83,6 +90,7 @@ All settings come from the environment.
 | `ACTION_HMAC_KEY` | — | At least 32 characters; signs Confirm buttons |
 | `LIBRARY_ROOT` | `/data/media/books` | Only files under it are ever rewritten |
 | `KAVITA_BOOK_LIBRARY_ID` | `2` | |
+| `PUBLIC_TORRENT_INDEXERS` | — | Comma-separated Prowlarr indexer names. Torrents from any other indexer need the admin, so an empty list sends every torrent to the admin |
 | `HTTP_ADDR`, `METRICS_ADDR` | `:8080`, `:9090` | Webhooks; metrics and probes |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Export traces when set |
 

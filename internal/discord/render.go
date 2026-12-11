@@ -142,6 +142,49 @@ func finishCard(c dc.ContainerComponent, r store.Request, x CardExtras, l stageL
 	return []dc.LayoutComponent{c.WithAccentColor(l.color)}
 }
 
+// AdminOffer is the admin's DM offering a request's private-tracker releases, the only place
+// they are shown. unsatisfied, when known, is how many private torrents have not yet seeded
+// for 72 hours.
+func AdminOffer(r store.Request, choices []books.Choice, unsatisfied *int) []dc.LayoutComponent {
+	c := dc.NewContainer(
+		dc.NewTextDisplay(titleLine(r)),
+		dc.NewTextDisplay(fmt.Sprintf("Requested by <@%s>. Only a private tracker has a release that passed every check, so nothing downloads until you pick one.", r.RequesterID)),
+	)
+	if unsatisfied != nil {
+		c.Components = append(c.Components, dc.NewTextDisplay(fmt.Sprintf("-# %d private torrents have seeded for less than 72 hours.", *unsatisfied)))
+	}
+	c.Components = append(c.Components, dc.NewSmallSeparator())
+	var buttons []dc.InteractiveComponent
+	for i, ch := range choices {
+		c.Components = append(c.Components, dc.NewTextDisplay(fmt.Sprintf("**%d.** %s\n-# %s", i+1, escape(truncate(ch.Title, 150)), escape(releaseFacts(ch.Release)))))
+		buttons = append(buttons, dc.NewSecondaryButton(fmt.Sprintf("Use %d", i+1), fmt.Sprintf("/release/%s/%d", r.ID, ch.Index)))
+	}
+	buttons = append(buttons, dc.NewDangerButton("Decline", "/decline/"+r.ID))
+	c.Components = append(c.Components, dc.NewActionRow(buttons...))
+	return []dc.LayoutComponent{c.WithAccentColor(look(store.StageAwaitApproval).color)}
+}
+
+func releaseFacts(r map[string]any) string {
+	var facts []string
+	if v, ok := r["indexer"].(string); ok && v != "" {
+		facts = append(facts, v)
+	}
+	if v, ok := r["size"].(string); ok && v != "" {
+		facts = append(facts, v)
+	}
+	if v, ok := r["seeders"].(float64); ok {
+		facts = append(facts, fmt.Sprintf("%.0f seeders", v))
+	}
+	extra, _ := r["extra"].(map[string]any)
+	if extra["freeleech"] == true {
+		facts = append(facts, "freeleech")
+	}
+	if extra["vip"] == true {
+		facts = append(facts, "VIP")
+	}
+	return strings.Join(facts, " · ")
+}
+
 func appSuffix(r store.Request) string {
 	if r.App == "" || r.Stage == store.StageAvailable {
 		return ""

@@ -400,3 +400,21 @@ func TestErrorNote(t *testing.T) {
 		t.Errorf("errorNote = %q", got)
 	}
 }
+
+func TestAdminOfferShowsPrivateReleases(t *testing.T) {
+	r := store.Request{ID: "r9", Kind: store.Book, Title: "Dune", RequesterID: "123", Stage: store.StageAwaitApproval}
+	n := 7
+	out := render(AdminOffer(r, []books.Choice{
+		{Index: 2, Title: "Frank Herbert - Dune [ENG / EPUB]", Private: true, Release: map[string]any{
+			"indexer": "MyAnonamouse", "size": "1.2 MB", "seeders": 41.0, "extra": map[string]any{"freeleech": true}}},
+		{Index: 5, Title: "Dune *retail*", Private: true, Release: map[string]any{"indexer": "MyAnonamouse"}},
+	}, &n))
+	for _, want := range []string{"Dune · Ebook", `\u003c@123\u003e`, "7 private torrents", "MyAnonamouse · 1.2 MB · 41 seeders · freeleech", `Dune \\*retail\\*`, "/release/r9/2", "/release/r9/5", "/decline/r9"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("offer lacks %q:\n%s", want, out)
+		}
+	}
+	if out := render(AdminOffer(r, nil, nil)); strings.Contains(out, "private torrents") {
+		t.Errorf("offer shows a count it does not have: %s", out)
+	}
+}

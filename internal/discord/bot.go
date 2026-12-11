@@ -69,6 +69,9 @@ type Bot struct {
 	Seerr    SeerrUsers
 	Tracker  *Tracker
 	Log      *slog.Logger
+	// Unsatisfied counts the private torrents not yet seeded long enough, for the admin's
+	// offer of private-tracker releases. Nil leaves the count out.
+	Unsatisfied func(ctx context.Context) (int, error)
 
 	client   *dbot.Client
 	choices  choiceStore
@@ -100,6 +103,7 @@ func (b *Bot) Open(ctx context.Context) error {
 	r.ButtonComponent("/confirm/{token}", b.onConfirm)
 	r.ButtonComponent("/dismiss", b.onDismiss)
 	r.ButtonComponent("/release/{request}/{index}", b.onRelease)
+	r.ButtonComponent("/decline/{request}", b.onDecline)
 	r.ButtonComponent("/status/{request}", b.onRequestStatus)
 	r.ButtonComponent("/cancel/{request}", b.onCancel)
 	r.ButtonComponent("/askadmin/{key}", b.onAskAdmin)
@@ -598,6 +602,14 @@ func (b *Bot) onRelease(_ dc.ButtonInteractionData, e *handler.ComponentEvent) e
 	return e.CreateMessage(ephemeralText("Trying that release; the card will update."))
 }
 
+func (b *Bot) onDecline(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
+	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
+	if err := b.Books.DeclinePrivate(e.Ctx, c, e.Vars["request"]); err != nil {
+		return e.CreateMessage(ephemeralText(tools.Explain(err)))
+	}
+	return e.CreateMessage(ephemeralText("Declined; the request goes on without them."))
+}
+
 func (b *Bot) onRequestStatus(_ dc.ButtonInteractionData, e *handler.ComponentEvent) error {
 	c, _ := b.caller(e.Ctx, e.User(), e.Member(), channelOf(e.Channel()))
 	if c.Tier == authz.None {
@@ -633,17 +645,37 @@ func (b *Bot) onAskAdmin(_ dc.ButtonInteractionData, e *handler.ComponentEvent) 
 
 // AlertAdmin sends the admin a DM.
 func (b *Bot) AlertAdmin(ctx context.Context, text string) {
+	if err := b.dmAdmin(dc.MessageCreate{Content: truncate(text, 1900), AllowedMentions: &dc.AllowedMentions{}}); err != nil {
+		b.Log.Error("admin alert", "text", text, "err", err)
+	}
+}
+
+// AskAdmin offers the admin a request's private-tracker releases in a DM.
+func (b *Bot) AskAdmin(ctx context.Context, r store.Request, choices []books.Choice) {
+	var unsatisfied *int
+	if b.Unsatisfied != nil {
+		if n, err := b.Unsatisfied(ctx); err == nil {
+			unsatisfied = &n
+		} else {
+			b.Log.Warn("count unsatisfied torrents", "err", err)
+		}
+	}
+	msg := dc.MessageCreate{Flags: dc.MessageFlagIsComponentsV2, Components: AdminOffer(r, choices, unsatisfied), AllowedMentions: &dc.AllowedMentions{}}
+	if err := b.dmAdmin(msg); err != nil {
+		b.Log.Error("offer private releases", "request_id", r.ID, "err", err)
+	}
+}
+
+func (b *Bot) dmAdmin(msg dc.MessageCreate) error {
 	if b.client == nil || b.Config.AdminID == "" {
-		b.Log.Warn("admin alert not sent", "text", text)
-		return
+		return errors.New("no Discord client or admin ID")
 	}
 	ch, err := b.client.Rest.CreateDMChannel(mustID(b.Config.AdminID))
-	if err == nil {
-		_, err = b.client.Rest.CreateMessage(ch.ID(), dc.MessageCreate{Content: truncate(text, 1900), AllowedMentions: &dc.AllowedMentions{}})
-	}
 	if err != nil {
-		b.Log.Error("admin alert", "err", err)
+		return err
 	}
+	_, err = b.client.Rest.CreateMessage(ch.ID(), msg)
+	return err
 }
 
 // onMessage hands the agent DMs, mentions, and every message in one of Streusel's chat
